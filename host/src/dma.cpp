@@ -18,6 +18,12 @@ namespace {
 
 constexpr std::uint32_t kScratchpad = 0x70000000u;
 
+// A channel's MADR or TADR: bit 31 selects the scratchpad, as a tag's SPR bit does.
+std::uint32_t ChannelAddress(std::uint32_t address) {
+    if (address & 0x80000000u) return kScratchpad | (address & 0x3FF0u);
+    return address;
+}
+
 std::uint32_t Address(std::uint64_t tag) {
     const std::uint32_t address = std::uint32_t(tag >> 32) & 0x7FFFFFF0u;
     return (tag >> 63) ? kScratchpad | (address & 0x3FF0u) : address;
@@ -25,6 +31,7 @@ std::uint32_t Address(std::uint64_t tag) {
 
 void Send(std::uint32_t from, std::uint32_t quadwords, DmaOutcome& outcome, const DmaBlockSink& words) {
     Memory& m = GuestMemory();
+    from = ChannelAddress(from);
     // Main RAM or the scratchpad, as DMA reads them: one pointer for the lot
     // (a word at a time through Read cost a tenth of a frame). Anything with
     // register hooks goes word by word.
@@ -55,7 +62,7 @@ DmaOutcome SendDma(DmaChannelState& ch, const std::function<void(std::uint32_t)>
 }
 
 DmaOutcome SendDmaBlocks(DmaChannelState& ch, const DmaBlockSink& word, std::uint32_t max_tags,
-                         bool tags) {
+                         bool tags, const DmaRing* ring) {
     DmaOutcome outcome;
     const std::uint32_t mode = (ch.chcr >> 2) & 3;
     // Normal mode, or a chain resumed with QWC still owed: data from MADR first.
@@ -76,22 +83,32 @@ DmaOutcome SendDmaBlocks(DmaChannelState& ch, const DmaBlockSink& word, std::uin
     const bool transfer_tags = tags && ((ch.chcr >> 6) & 1), irq_ends = (ch.chcr >> 7) & 1;
     std::uint32_t depth = (ch.chcr >> 4) & 3;       // ASP: call stack depth
     Memory& m = GuestMemory();
+    // Inside an MFIFO ring, addresses wrap at its end.
+    auto wrap = [ring](std::uint32_t address) {
+        if (ring == nullptr) return address;
+        return ring->base | (address & ring->mask);
+    };
     while (outcome.tags < max_tags) {
-        const std::uint64_t tag = m.Read(ch.tadr, 8);
+        if (ring != nullptr && ch.tadr == ring->write) {   // the ring is empty: wait for SPR_FROM
+            outcome.waiting = true;
+            break;
+        }
+        const std::uint32_t at = ChannelAddress(ch.tadr);
+        const std::uint64_t tag = m.Read(at, 8);
         ++outcome.tags;
         ch.chcr = (ch.chcr & 0xFFFFu) | (std::uint32_t(tag) & 0xFFFF0000u);     // TAG
         if (transfer_tags) {
-            const std::uint32_t high[2] = {std::uint32_t(m.Read(ch.tadr + 8, 4)), std::uint32_t(m.Read(ch.tadr + 12, 4))};
-            word(high, 2, ch.tadr + 8);
+            const std::uint32_t high[2] = {std::uint32_t(m.Read(at + 8, 4)), std::uint32_t(m.Read(at + 12, 4))};
+            word(high, 2, at + 8);
         }
         const std::uint32_t qwc = std::uint32_t(tag) & 0xFFFFu;
         const std::uint32_t id = std::uint32_t(tag >> 28) & 7;
-        const std::uint32_t after = ch.tadr + 16;
+        const std::uint32_t after = wrap(ch.tadr + 16);
         bool end = false;
         std::uint32_t data = after;
         switch (id) {
             case 0: data = Address(tag); end = true; break;                         // refe
-            case 1: ch.tadr = after + 16 * qwc; break;                              // cnt
+            case 1: ch.tadr = wrap(after + 16 * qwc); break;                        // cnt
             case 2: ch.tadr = Address(tag); break;                                  // next
             case 3: case 4: data = Address(tag); ch.tadr = after; break;            // ref, refs
             case 5:                                                                 // call
@@ -106,8 +123,16 @@ DmaOutcome SendDmaBlocks(DmaChannelState& ch, const DmaBlockSink& word, std::uin
                 break;
             case 7: end = true; break;                                              // end
         }
-        Send(data, qwc, outcome, word);
-        ch.madr = data + 16 * qwc;
+        if (ring != nullptr && data == after && (data - ring->base) + 16 * qwc > ring->mask + 1) {
+            // cnt data across the ring's end: up to it, then from its start.
+            const std::uint32_t first = (ring->mask + 1 - (data - ring->base)) / 16;
+            Send(data, first, outcome, word);
+            Send(ring->base, qwc - first, outcome, word);
+            ch.madr = wrap(data + 16 * qwc);
+        } else {
+            Send(data, qwc, outcome, word);
+            ch.madr = data == after ? wrap(data + 16 * qwc) : data + 16 * qwc;
+        }
         if (end || (irq_ends && (tag >> 31) & 1)) {
             outcome.ended = true;
             break;

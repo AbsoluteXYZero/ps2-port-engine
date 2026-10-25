@@ -560,3 +560,5 @@ vblank,6,WaitVblank
 vblank,7,WaitNonVblank
 vblank,8,RegisterVblankHandler
 vblank,9,ReleaseVblankHandler
+usbd,4,sceUsbdRegisterLdd
+usbd,5,sceUsbdUnregisterLdd

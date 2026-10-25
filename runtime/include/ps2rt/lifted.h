@@ -66,6 +66,25 @@ void TailCall(Context& c, u32 target, u32 return_address, u32 entry_sp);
 /* A syscall: the host decides what the service does. */
 void Syscall(Context& c);
 
+/* mfc0, a system-control register read. Verification never sets the reader,
+   so there every register reads as 0, as in the interpreter (emu.py); the
+   host sets it (host.cpp). */
+using Cop0Reader = u32 (*)(u32 reg);
+inline Cop0Reader g_cop0_reader = nullptr;
+inline u32 ReadCop0(u32 reg) {
+    if (g_cop0_reader == nullptr) return 0u;
+    return g_cop0_reader(reg);
+}
+
+/* ei/di, through a hook the same way: nothing under verification, as in the
+   interpreter; the host keeps each thread's Status EIE (host.cpp). */
+using InterruptSwitch = void (*)(bool enabled);
+inline InterruptSwitch g_interrupt_switch = nullptr;
+inline void SetInterruptsEnabled(bool enabled) {
+    if (g_interrupt_switch == nullptr) return;
+    g_interrupt_switch(enabled);
+}
+
 /* A word result, sign-extended into its 64-bit register as the EE does. */
 inline u64 Sx32(u64 value) { return (u64)(s64)(s32)(u32)value; }
 

@@ -122,6 +122,27 @@ Outcome DeleteThread(Vm& vm, Context& c) {
 Outcome TerminateThread(Vm& vm, Context& c) {
     auto found = vm.threads.find(A(vm, c, 0));
     if (found == vm.threads.end()) return Ret(c, u32(KE_UNKNOWN_THID));
+    // Out of the queue it waits in, so nothing wakes it after it stopped (a
+    // module's stop routine terminates its threads, then deletes their
+    // semaphores - Dirge of Cerberus's sound driver).
+    Thread& t = found->second;
+    if (t.wait == Wait::Sema) {
+        auto sema = vm.semaphores.find(t.object);
+        if (sema != vm.semaphores.end()) {
+            auto& waiting = sema->second.waiting;
+            waiting.erase(std::remove(waiting.begin(), waiting.end(), found->first), waiting.end());
+        }
+    }
+    if (t.wait == Wait::Mbx) {
+        auto box = vm.mailboxes.find(t.object);
+        if (box != vm.mailboxes.end()) {
+            auto& waiting = box->second.waiting;
+            const u32 id = found->first;
+            waiting.erase(std::remove_if(waiting.begin(), waiting.end(),
+                                         [id](const std::pair<u32, u32>& w) { return w.first == id; }),
+                          waiting.end());
+        }
+    }
     found->second.ready = false;
     found->second.wait = Wait::Dormant;
     return Ret(c, KE_OK);
@@ -445,6 +466,7 @@ Outcome DeleteSema(Vm& vm, Context& c) {
     if (found == vm.semaphores.end()) return Ret(c, u32(KE_UNKNOWN_SEMID));
     for (u32 id : found->second.waiting) {
         Thread& t = vm.threads[id];
+        if (t.wait != Wait::Sema || t.object != found->first) continue;    // no longer waiting here
         t.c.r[2] = u32(-425);                        // KE_WAIT_DELETE
         vm.MakeReady(t);
     }
@@ -856,6 +878,59 @@ Outcome RpcLoop(Vm& vm, Context& c) {
     return Outcome::Block;          // the scheduler starts serving (ServeNext)
 }
 
+// sceSifRemoveRpc(server, queue) and sceSifRemoveRpcQueue(queue): a module
+// that stops takes its server and its queue away. Each answers its argument.
+Outcome RemoveRpc(Vm& vm, Context& c) {
+    const u32 server = A(vm, c, 0);
+    vm.rpc_servers.erase(server);
+    return Ret(c, server);
+}
+
+Outcome RemoveRpcQueue(Vm& vm, Context& c) {
+    const u32 queue = A(vm, c, 0);
+    vm.rpc_queues.erase(queue);
+    vm.rpc_pending.erase(queue);
+    return Ret(c, queue);
+}
+
+// sceSifGetNextRequest(queue): the next request for a server with its own
+// loop, or 0. It answers the server's own structure, its size and procedure
+// filled in (SifRpcServerData: size at 12, rpc_number at 36); the request
+// itself waits in the thread for sceSifExecRequest.
+Outcome GetNextRequest(Vm& vm, Context& c) {
+    Thread* t = vm.Current();
+    auto& pending = vm.rpc_pending[A(vm, c, 0)];
+    if (!t || pending.empty()) return Ret(c, 0);
+    t->serving = pending.front();
+    pending.pop_front();
+    const u32 server = t->serving.server;
+    vm.Write(server + 12, t->serving.size, 4);
+    vm.Write(server + 36, t->serving.procedure, 4);
+    return Ret(c, server);
+}
+
+// sceSifExecRequest(server): its function(procedure, buffer, size) runs in
+// this thread; on its return the answer goes back (the scheduler, at
+// kExecReturn) and the caller goes on.
+Outcome ExecRequest(Vm& vm, Context& c) {
+    Thread* t = vm.Current();
+    if (!t) return Ret(c, u32(KE_ILLEGAL_CONTEXT));
+    const RpcServerEntry& entry = vm.rpc_servers[t->serving.server];
+    if (t->exec_trampoline == 0) t->exec_trampoline = vm.Allocate(16);
+    const u32 at = t->exec_trampoline;
+    const u32 target = entry.function;
+    vm.Write(at, 0x3C1F0000u | (kExecReturn >> 16), 4);              // lui $ra, hi
+    vm.Write(at + 4, 0x37FF0000u | (kExecReturn & 0xFFFF), 4);       // ori $ra, $ra, lo
+    vm.Write(at + 8, 0x08000000u | ((target >> 2) & 0x03FFFFFFu), 4);   // j function
+    vm.Write(at + 12, 0, 4);                                            // nop
+    t->exec_return = c.r[31];
+    c.r[4] = t->serving.procedure;
+    c.r[5] = entry.buffer;
+    c.r[6] = t->serving.size;
+    c.r[31] = at;                   // the stub's return goes to the trampoline
+    return Outcome::Return;
+}
+
 // sceSifSetDmaIntr(transfers, count, callback, data): sceSifSetDma, then the
 // callback once the transfer is done - as an interrupt, after this returns.
 Outcome SetDmaIntr(Vm& vm, Context& c) {
@@ -890,9 +965,115 @@ Outcome CdGetDiskType(Vm&, Context& c) {                          // SCECdPS2CD,
 }
 Outcome CdDiskReady(Vm&, Context& c) { return Ret(c, 2); }         // SCECdComplete
 
+// cdvdman's sceCdReadClock(clock): the drive's clock (cdvd.cpp), 1 for success.
+Outcome CdReadClock(Vm& vm, Context& c) {
+    const u32 address = A(vm, c, 0);
+    u8 clock[8];
+    ReadCdClock(clock);
+    for (u32 i = 0; i < 8; ++i) vm.Write(address + i, clock[i], 1);
+    return Ret(c, 1);
+}
+
+// The drive's state as the stream API and a sound driver ask it: always
+// ready, the disc spinning and paused between reads (SCECdStatPause).
+Outcome CdStatus(Vm&, Context& c) { return Ret(c, 0x0A); }
+Outcome CdSucceed(Vm&, Context& c) { return Ret(c, 1); }          // sceCdStandby, Stop, Break, Mmode
+
+// sceCdSearchFile(file, name): the sceCdlFILE record { lsn, size, name[16],
+// date[8] } of a path on the disc ("\STREAM\FOO.STR;1"); 1 found, 0 not.
+Outcome CdSearchFile(Vm& vm, Context& c) {
+    const u32 record = A(vm, c, 0);
+    const std::string path = vm.String(A(vm, c, 1), 256);
+    Disc::File file;
+    if (!GuestDisc().IsOpen() || !GuestDisc().Find(path, &file)) return Ret(c, 0);
+    vm.Write(record, file.lsn, 4);
+    vm.Write(record + 4, file.size, 4);
+    const std::size_t slash = path.find_last_of("\/");
+    const std::string name = path.substr(slash == std::string::npos ? 0 : slash + 1);
+    for (u32 i = 0; i < 16; ++i) vm.Write(record + 8 + i, i < name.size() ? u8(name[i]) : 0, 1);
+    for (u32 i = 0; i < 8; ++i) vm.Write(record + 24 + i, 0, 1);
+    return Ret(c, 1);
+}
+
+// The CD stream (sceCdSt*): reads go on from where the last one ended. The
+// drive's ring buffer is not modelled: every read is done when it returns.
+u32 g_stream_lsn = 0;
+
+// sceCdStInit(sectors_max, banks, buffer) and sceCdStStart(lsn, mode).
+Outcome CdStInit(Vm&, Context& c) { return Ret(c, 1); }
+Outcome CdStStart(Vm& vm, Context& c) {
+    g_stream_lsn = A(vm, c, 0);
+    return Ret(c, 1);
+}
+// sceCdStSeek(lsn).
+Outcome CdStSeek(Vm& vm, Context& c) {
+    g_stream_lsn = A(vm, c, 0);
+    return Ret(c, 1);
+}
+// sceCdStRead(sectors, buffer, mode, &error): the sectors read.
+Outcome CdStRead(Vm& vm, Context& c) {
+    const u32 sectors = A(vm, c, 0), buffer = A(vm, c, 1), error = A(vm, c, 3);
+    std::vector<u8> data(std::size_t(sectors) * Disc::PatternSize(0));
+    const bool ok = GuestDisc().IsOpen() && GuestDisc().ReadPattern(g_stream_lsn, sectors, 0, data.data());
+    if (error != 0) vm.Write(error, ok ? 0u : 0x32u, 4);          // SCECdErNO, or SCECdErEOM (past the disc's end)
+    if (!ok) return Ret(c, 0);
+    std::memcpy(vm.At(buffer, u32(data.size())), data.data(), data.size());
+    g_stream_lsn += sectors;
+    return Ret(c, sectors);
+}
+
 Outcome FlushDcache(Vm&, Context& c) { return Ret(c, 0); }
 // RegisterLibraryEntries(table): a module offers its functions to the modules
 // loaded after it (iop_vm.cpp links their imports to them).
+// modload, for modules that load modules: LoadModuleBuffer(buffer) links the
+// image there; StartModule(id, path, arg_length, args, &result) runs its
+// start routine while the caller waits (iop_vm.cpp).
+constexpr s32 KE_UNKNOWN_MODULE = -202;
+
+Outcome LoadModuleBuffer(Vm& vm, Context& c) {
+    return Ret(c, u32(LinkModuleInMemory(A(vm, c, 0))));
+}
+
+// LoadModuleBufferAddress(buffer, address, offset): the same, placed at
+// address + offset (memory the caller had from AllocLoadMemory).
+Outcome LoadModuleBufferAddress(Vm& vm, Context& c) {
+    const u32 at = (A(vm, c, 1) + A(vm, c, 2)) & (kRamSize - 1);
+    return Ret(c, u32(LinkModuleInMemory(A(vm, c, 0), at)));
+}
+
+Outcome StartModule(Vm& vm, Context& c) {
+    const s32 id = s32(A(vm, c, 0));
+    const u32 arg_length = A(vm, c, 2);
+    const u32 arg_address = A(vm, c, 3);
+    const u32 result_address = A(vm, c, 4);
+    std::vector<u8> args(arg_length);
+    for (u32 i = 0; i < arg_length; ++i) args[i] = u8(vm.Read(arg_address + i, 1));
+    const StartOutcome outcome = StartLinkedModule(vm, c, id, args, result_address);
+    if (outcome == StartOutcome::UnknownModule) return Ret(c, u32(KE_UNKNOWN_MODULE));
+    if (outcome == StartOutcome::Finished) return Ret(c, u32(id));
+    return Outcome::Block;
+}
+
+// StopModule(id, arg_length, args, &result) and UnloadModule(id).
+Outcome StopModule(Vm& vm, Context& c) {
+    const s32 id = s32(A(vm, c, 0));
+    const u32 arg_length = A(vm, c, 1);
+    const u32 arg_address = A(vm, c, 2);
+    const u32 result_address = A(vm, c, 3);
+    std::vector<u8> args(arg_length);
+    for (u32 i = 0; i < arg_length; ++i) args[i] = u8(vm.Read(arg_address + i, 1));
+    const StartOutcome outcome = StopLinkedModule(vm, c, id, args, result_address);
+    if (outcome == StartOutcome::UnknownModule) return Ret(c, u32(KE_UNKNOWN_MODULE));
+    if (outcome == StartOutcome::Finished) return Ret(c, u32(id));
+    return Outcome::Block;
+}
+
+Outcome UnloadModule(Vm& vm, Context& c) {
+    const s32 id = s32(A(vm, c, 0));
+    if (!UnloadLinkedModule(id)) return Ret(c, u32(KE_UNKNOWN_MODULE));
+    return Ret(c, u32(id));
+}
+
 Outcome RegisterLibraryEntries(Vm& vm, Context& c) {
     const u32 table = Arg(vm, c, 0);
     const std::string name = vm.String(table + 12, 8);
@@ -936,7 +1117,18 @@ Outcome SdQuit(Vm&, Context& c) { return Ret(c, KE_OK); }
 // A driver that only clears the effect mix and never sets the dry one -
 // Mister Mosquito's SNDN2DRV - relies on it: at 0 its narration and music
 // voice went nowhere.
+// It also forgets the interrupt handlers and callbacks set before (as
+// ps2sdk's libsd does): a driver started after another one stopped -
+// Dirge of Cerberus's sdr_driver after its sound driver - must not have the
+// old one's handler, whose code is gone, called for its transfers.
 Outcome SdInit(Vm&, Context& c) {
+    Sound& s = S();
+    s.transfer[0] = {};
+    s.transfer[1] = {};
+    s.spu2 = {};
+    s.transfer_callback[0] = 0;
+    s.transfer_callback[1] = 0;
+    s.irq_callback = 0;
     for (u32 core = 0; core < 2; ++core)
         for (u32 which : {0x18u, 0x19u, 0x1Au, 0x1Bu}) S().spu.SetSwitch((which << 8) | core, 0xFFFFFF);
     return Ret(c, KE_OK);
@@ -1171,11 +1363,26 @@ const Map& Table() {
         {{"sifcmd", 7}, Succeed}, {{"sifcmd", 8}, SetCmdBuffer}, {{"sifcmd", 9}, Succeed},
         {{"sifcmd", 10}, AddCmdHandler}, {{"sifcmd", 11}, RemoveCmdHandler},
         {{"sifcmd", 12}, SendCmd}, {{"sifcmd", 13}, SendCmd}, {{"sifcmd", 14}, Succeed},
-        {{"sifcmd", 17}, RegisterRpc}, {{"sifcmd", 19}, SetRpcQueue}, {{"sifcmd", 22}, RpcLoop},
+        {{"sifcmd", 17}, RegisterRpc}, {{"sifcmd", 20}, GetNextRequest},
+        {{"sifcmd", 21}, ExecRequest}, {{"sifcmd", 24}, RemoveRpc},
+        {{"sifcmd", 25}, RemoveRpcQueue}, {{"sifcmd", 19}, SetRpcQueue}, {{"sifcmd", 22}, RpcLoop},
         {{"sifman", 32}, SetDmaIntr},
         {{"cdvdman", 4}, Succeed}, {{"cdvdman", 6}, CdRead}, {{"cdvdman", 8}, CdGetError},
-        {{"cdvdman", 11}, CdSync}, {{"cdvdman", 12}, CdGetDiskType}, {{"cdvdman", 13}, CdDiskReady},
+        {{"cdvdman", 11}, CdSync}, {{"cdvdman", 24}, CdReadClock},
+        {{"cdvdman", 5}, CdSucceed}, {{"cdvdman", 10}, CdSearchFile}, {{"cdvdman", 15}, CdSucceed},
+        {{"cdvdman", 28}, CdStatus}, {{"cdvdman", 39}, CdSucceed}, {{"cdvdman", 75}, CdSucceed},
+        {{"cdvdman", 56}, CdStInit}, {{"cdvdman", 57}, CdStRead}, {{"cdvdman", 58}, CdStSeek},
+        {{"cdvdman", 59}, CdStStart}, {{"cdvdman", 61}, CdSucceed}, {{"cdvdman", 12}, CdGetDiskType}, {{"cdvdman", 13}, CdDiskReady},
         {{"loadcore", 5}, FlushDcache}, {{"loadcore", 6}, RegisterLibraryEntries},
+        // AllocLoadMemory(type, size, address): memory for modules to load into,
+        // from the same heap and with the same arguments as AllocSysMemory.
+        {{"modload", 28}, AllocSysMemory},
+        // usbd with no device attached: a device driver registers (and is
+        // never called, as no device connects), and leaves again.
+        {{"usbd", 4}, Succeed}, {{"usbd", 5}, Succeed},
+        {{"modload", 8}, StartModule}, {{"modload", 9}, LoadModuleBufferAddress},
+        {{"modload", 10}, LoadModuleBuffer},
+        {{"modload", 20}, StopModule}, {{"modload", 21}, UnloadModule},
         {{"thmsgbx", 4}, CreateMbx}, {{"thmsgbx", 5}, DeleteMbx},
         {{"thmsgbx", 6}, SendMbx}, {{"thmsgbx", 7}, SendMbx},
         {{"thmsgbx", 8}, ReceiveMbx}, {{"thmsgbx", 9}, PollMbx},

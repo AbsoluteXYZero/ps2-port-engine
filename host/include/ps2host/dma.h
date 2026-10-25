@@ -33,6 +33,14 @@ struct DmaOutcome {
     std::uint64_t quadwords = 0;    /* data quadwords sent, tags excluded */
     std::uint32_t tags = 0;
     bool ended = false;             /* reached an end tag (or IRQ with TIE, or normal mode) */
+    bool waiting = false;           /* an MFIFO drain caught up with the ring's writer */
+};
+
+/* MFIFO: the ring a drain channel (VIF1 or GIF) reads its chain from, as
+   D_RBOR and D_RBSR set it. Its tags and their cnt data wrap inside it, and
+   the chain waits where SPR_FROM's next write goes (`write`). */
+struct DmaRing {
+    std::uint32_t base, mask, write;
 };
 
 /* Sends the channel's data to `word`, one 32-bit word at a time, reading guest
@@ -51,7 +59,8 @@ DmaOutcome SendDma(DmaChannelState& channel, const std::function<void(std::uint3
    run rather than one a word: VIF1 takes most of a frame's data. */
 using DmaBlockSink = std::function<void(const std::uint32_t* words, std::uint32_t count, std::uint32_t from)>;
 DmaOutcome SendDmaBlocks(DmaChannelState& channel, const DmaBlockSink& words,
-                         std::uint32_t max_tags = 1u << 16, bool tags = true);
+                         std::uint32_t max_tags = 1u << 16, bool tags = true,
+                         const DmaRing* ring = nullptr);
 
 }  // namespace ps2host
 

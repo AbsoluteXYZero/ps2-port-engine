@@ -90,7 +90,7 @@ _FLOAT_UNARY = {"mov.s": "FloatMove", "neg.s": "FloatNeg", "abs.s": "FloatAbs",
 _FLOAT_COMPARE = {"c.eq.s": "==", "c.lt.s": "<", "c.le.s": "<="}
 _TRAPS = {"teq": ("==", "u64"), "tne": ("!=", "u64"), "tge": (">=", "s64"),
           "tgeu": (">=", "u64"), "tlt": ("<", "s64"), "tltu": ("<", "u64")}
-_NOTHING = {"nop", "sync", "cache", "pref", "ei", "di"}
+_NOTHING = {"nop", "sync", "cache", "pref"}
 _LANES = {"pmaxw": "kPmaxw", "pminw": "kPminw", "psubw": "kPsubw", "padduw": "kPadduw",
           "paddub": "kPaddub", "pabsw": "kPabsw", "paddw": "kPaddw", "paddh": "kPaddh",
           "pcgtb": "kPcgtb", "pcgth": "kPcgth", "pcgtw": "kPcgtw", "pceqb": "kPceqb",
@@ -341,7 +341,12 @@ def statement(ins) -> str:
     if m == "syscall":
         return "lifted::Syscall(c);"
     if m == "mfc0":
-        return _set(rt, "0ull")
+        # Through the runtime's reader: 0 under verification, the EE's state in a port.
+        return _set(rt, "lifted::Sx32(lifted::ReadCop0(%du))" % ins.rd)
+    if m == "ei":
+        return "lifted::SetInterruptsEnabled(true);"
+    if m == "di":
+        return "lifted::SetInterruptsEnabled(false);"
     raise Refused("no translation for %s at 0x%08X" % (m, ins.addr))
 
 

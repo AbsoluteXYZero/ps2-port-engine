@@ -26,6 +26,8 @@ constexpr u32 kReturnFromCall = 0x1FFFFFF0u;
 constexpr u32 kThreadExit = 0x1FFFFFE0u;
 // Where an RPC server's function returns to, in its server thread.
 constexpr u32 kRpcReturn = 0x1FFFFFD0u;
+// Where it returns to when its thread ran it with sceSifExecRequest.
+constexpr u32 kExecReturn = 0x1FFFFFC0u;
 
 struct Context {
     u32 r[32] = {};
@@ -33,7 +35,7 @@ struct Context {
     u32 pc = 0, npc = 4;
 };
 
-enum class Wait { None, Sema, Event, Sleep, Delay, Dormant, Rpc, Mbx };
+enum class Wait { None, Sema, Event, Sleep, Delay, Dormant, Rpc, Mbx, Module };
 
 struct RpcRequest {
     u32 server = 0, procedure = 0, size = 0, receive = 0, receive_size = 0;
@@ -58,6 +60,14 @@ struct Thread {
     u32 entry = 0, stack = 0, stack_size = 0;
     RpcRequest serving;             // the RPC request its server function is running
     u32 rpc_queue = 0;              // the queue it serves (sceSifRpcLoop)
+    // While it waits in StartModule (Wait::Module, `object` the start thread):
+    // the module it starts and where its start routine's result goes.
+    s32 module_id = 0;
+    u32 module_result = 0;
+    // sceSifExecRequest: where its caller goes on, and the code that calls
+    // the server function with $ra at kExecReturn.
+    u32 exec_return = 0;
+    u32 exec_trampoline = 0;
 };
 
 struct Semaphore {
@@ -209,6 +219,25 @@ std::string ExportName(const std::string& library, u32 index);
 
 /* Starts the next waiting request of a server thread in sceSifRpcLoop. */
 void ServeNext(Vm& vm, Thread& t);
+
+/* modload's two steps (iop_vm.cpp). LoadModuleBuffer: the module image at an
+   IOP address, linked if the port runs it (iop::RunModule), noted as the
+   host's otherwise; its id, or negative. StartModule: a module that runs has
+   its start routine run while the caller waits (Waiting: the scheduler wakes
+   the caller with the id, the result at `result_address`); the host's is
+   resident at once (Finished). */
+s32 LinkModuleInMemory(u32 address, u32 at = 0);   // at: LoadModuleBufferAddress's place
+enum class StartOutcome { UnknownModule, Waiting, Finished };
+StartOutcome StartLinkedModule(Vm& vm, Context& c, s32 id, const std::vector<u8>& args,
+                               u32 result_address);
+/* StopModule: the start routine again with argc -1, the caller waiting as for
+   StartModule; the host's module stops at once (result 1, NO_RESIDENT_END).
+   UnloadModule: its record goes; false for an unknown id. */
+StartOutcome StopLinkedModule(Vm& vm, Context& c, s32 id, const std::vector<u8>& args,
+                              u32 result_address);
+bool UnloadLinkedModule(s32 id);
+/* A module image in IOP memory, as long as its headers say; empty if none. */
+std::vector<u8> ModuleImageAt(Vm& vm, u32 address);
 
 /* Due sound-hardware interrupts (iop_libs.cpp), run by the scheduler. */
 // Due sound interrupts, the SPU2 run on; `idle`: the IOP has nothing to run,

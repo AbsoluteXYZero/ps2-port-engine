@@ -195,8 +195,11 @@ def discovered_functions(game, path: str, pairs=None) -> dict:
                                                   if s.is_alloc and s.size and s is not section and s.type != 8])
     found = {}
     for run, source in sorted(pairs):
-        offset = source - section.addr
-        code = image[offset:offset + gaps.MAX_FUNCTION]
+        # The copied code comes from whichever section holds its source, not only .text.
+        source_section = elf.section_at(source) or section
+        source_image = image if source_section is section else elf.section_data(source_section)
+        offset = source - source_section.addr
+        code = source_image[offset:offset + gaps.MAX_FUNCTION]
         try:
             length = gaps.function_extent(code, run, run)
             found[run] = (source, lift.lift_function(code, run, run, run + length))

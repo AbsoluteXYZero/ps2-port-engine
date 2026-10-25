@@ -130,6 +130,34 @@ u32* Register(u32 address) { return reinterpret_cast<u32*>(GuestMemory().Transla
 // (normal or a source chain) into it.
 constexpr u32 kSadr = 0x80;
 
+// MFIFO: with D_CTRL's MFD set, SPR_FROM writes into a ring in main memory
+// (D_RBOR, its size less 16 in D_RBSR) that VIF1 (MFD 2) or the GIF (MFD 3)
+// drains as a source chain. Transfers end at once here, so the ring is
+// drained as SPR_FROM fills it, and a drain channel caught up with the
+// writer stays started (STR) until its chain ends.
+constexpr u32 kDCtrl = 0x1000E000u, kDRbsr = 0x1000E040u, kDRbor = 0x1000E050u;
+constexpr u32 kVif1Base = 0x10009000u, kGifBase = 0x1000A000u, kSprFromBase = 0x1000D000u;
+
+// The channel draining the MFIFO ring, 0 when there is none.
+u32 MfifoDrain() {
+    const u32 mfd = (*Register(kDCtrl) >> 2) & 3;
+    if (mfd == 2) return kVif1Base;
+    if (mfd == 3) return kGifBase;
+    return 0;
+}
+
+DmaRing MfifoRing() {
+    const u32 mask = *Register(kDRbsr) | 0xFu;
+    const u32 base = *Register(kDRbor) & ~mask;
+    return {base, mask, *Register(kSprFromBase + kMadr)};
+}
+
+// How the last walked transfer ended (Walk), for its CHCR write.
+bool g_walk_waiting = false;
+
+// The drain channel, if started, takes what SPR_FROM put in the ring.
+void DrainMfifo();
+
 // Main RAM or the scratchpad, with nothing watching stores: no hooks to run,
 // so a copy may go through pointers.
 bool Plain(const Memory& m, u32 address) {
@@ -143,23 +171,30 @@ std::string Scratchpad(const Channel& ch, u32 chcr, bool describe) {
     char text[160];
     if (ch.base == 0x1000D000u) {                       // SPR_FROM
         if ((chcr >> 2) & 3) return "chain mode is not modelled (nothing copied)";
+        const bool mfifo = MfifoDrain() != 0;
+        const DmaRing ring = MfifoRing();
+        auto destination = [mfifo, &ring](u32 address) {
+            if (!mfifo) return address;
+            return ring.base | (address & ring.mask);
+        };
         // Up to the scratchpad's end at a time (where SADR wraps); a
-        // quadword at a time where it is not plain memory.
+        // quadword at a time where it is not plain memory, or in the ring.
         for (u32 i = 0; i < 16 * qwc;) {
             const u32 from = kScratchpadBase + ((sadr + i) & 0x3FF0u);
             const u32 run = std::min(16 * qwc - i, kScratchpadBase + 0x4000u - from);
-            u8* to = Plain(m, madr + i) ? m.Translate(madr + i, run) : nullptr;
+            u8* to = !mfifo && Plain(m, madr + i) ? m.Translate(madr + i, run) : nullptr;
             if (const u8* source = to ? m.Translate(from, run) : nullptr) {
                 std::memmove(to, source, run);
                 i += run;
                 continue;
             }
-            for (u32 k = 0; k < 16; k += 4) m.Write(madr + i + k, m.Read(from + k, 4), 4);
+            for (u32 k = 0; k < 16; k += 4) m.Write(destination(madr + i) + k, m.Read(from + k, 4), 4);
             i += 16;
         }
-        *Register(ch.base + kMadr) = madr + 16 * qwc;
+        *Register(ch.base + kMadr) = destination(madr + 16 * qwc);
         *Register(ch.base + kQwc) = 0;
         *Register(ch.base + kSadr) = (sadr + 16 * qwc) & 0x3FF0u;
+        if (mfifo) DrainMfifo();
         if (!describe) return {};
         std::snprintf(text, sizeof text, "%u quadwords from scratchpad 0x%04X", unsigned(qwc), unsigned(sadr));
         return text;
@@ -276,6 +311,7 @@ u64 g_chain_words = 0;
 // note (when `describe`: a transfer is noted only the first time).
 std::string Walk(const Channel& ch, u32 chcr, bool describe) {
     Memory& m = GuestMemory();
+    g_walk_waiting = false;
     if (ch.base == 0x1000D000u || ch.base == 0x1000D400u) return Scratchpad(ch, chcr, describe);
     DmaChannelState state{chcr, u32(m.Read(ch.base + kMadr, 4)), u32(m.Read(ch.base + kQwc, 4)),
                           u32(m.Read(ch.base + kTadr, 4)), u32(m.Read(ch.base + kAsr0, 4)),
@@ -304,7 +340,10 @@ std::string Walk(const Channel& ch, u32 chcr, bool describe) {
         Timed timed(Section::Dma);      // (VU1 and the GS, which it drives, timed apart)
         // The GIF takes no chain tags (TTE): dma.h.
         const bool tags = ch.base != 0x1000A000u;
-        const DmaOutcome outcome = SendDmaBlocks(state, sink, 1u << 16, tags);
+        const bool drains = MfifoDrain() == ch.base;
+        const DmaRing ring = MfifoRing();
+        const DmaOutcome outcome = SendDmaBlocks(state, sink, 1u << 16, tags, drains ? &ring : nullptr);
+        g_walk_waiting = outcome.waiting;
         if (describe)
             std::snprintf(text, sizeof text, "%llu quadwords, %u tags%s",
                       static_cast<unsigned long long>(outcome.quadwords), outcome.tags,
@@ -354,6 +393,25 @@ std::string Walk(const Channel& ch, u32 chcr, bool describe) {
     *Register(ch.base + kAsr1) = state.asr1;
     *Register(ch.base) = state.chcr;
     return text;
+}
+
+void DrainMfifo() {
+    const u32 base = MfifoDrain();
+    if (base == 0) return;
+    const u32 chcr = *Register(base);
+    if (!(chcr & 0x100u)) return;       // not started yet: it walks the ring when it is
+    for (const Channel& ch : kChannels) {
+        if (ch.base != base) continue;
+        Walk(ch, chcr, false);
+        // The flag is the drain's, not SPR_FROM's, whose CHCR write runs this.
+        const bool waiting = g_walk_waiting;
+        g_walk_waiting = false;
+        if (waiting) return;            // caught up with SPR_FROM again
+        *Register(base) &= ~0x100u;     // its chain ended
+        SetDStat(d_stat | (1u << ch.status_bit));
+        PostDmac(ch.status_bit);
+        return;
+    }
 }
 constexpr u32 kVif1Fifo = 0x10005000u;
 
@@ -727,6 +785,7 @@ void InstallDevices() {
             if (ch.base == 0x10009000u) ++g_vif1_transfers;
             const std::string walked = ch.walked ? Walk(ch, u32(value), describe) : std::string();
             if (describe) Note(key, ch.walked ? std::string(text) + ": " + walked : std::string(text));
+            if (g_walk_waiting) return;                         // an MFIFO drain, still started
             *Register(chcr) &= ~0x100u;                         // done
             SetDStat(d_stat | (1u << ch.status_bit));
             PostDmac(ch.status_bit);

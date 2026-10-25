@@ -9,11 +9,13 @@
  * so the report shows what the game asked for.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <map>
 #include <string>
 
+#include "ps2host/disc.h"
 #include "ps2host/memory.h"
 #include "ps2host/run.h"
 
@@ -143,6 +145,21 @@ void KernelSyscall(lifted::Context& c) {
             return;
         case 0x3C: {                                 // SetupThread(gp, stack, size, args, root)
             const u32 stack = Arg(c, 1), size = Arg(c, 2);
+            // The program's arguments, as the BIOS boots a disc: argc 1, argv[0]
+            // SYSTEM.CNF's BOOT2 path. The block is the start-up code's
+            // { int argc; char* argv[16]; char payload[256]; }. Games test
+            // argv[0] for where they were started from.
+            const u32 args = Arg(c, 3);
+            if (args != 0 && GuestDisc().IsOpen()) {
+                const std::string boot_path = "cdrom0:" + GuestDisc().BootPath();
+                Memory& m = GuestMemory();
+                const u32 payload = args + 4 + 4 * 16;
+                m.Write(args, 1, 4);
+                m.Write(args + 4, payload, 4);
+                for (std::size_t i = 0; i < boot_path.size() && i < 255; ++i)
+                    m.Write(payload + u32(i), u8(boot_path[i]), 1);
+                m.Write(payload + u32(std::min<std::size_t>(boot_path.size(), 255)), 0, 1);
+            }
             // A stack of -1 means "at the top of RAM"; the thread's stack pointer
             // is the top of its stack, less the kernel's argument area.
             const u32 base = stack == 0xFFFFFFFFu ? kRdramSize - size : stack;

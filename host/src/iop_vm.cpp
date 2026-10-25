@@ -180,7 +180,7 @@ Outcome Execute(Vm& vm, Context& c, u32 stop, u64 limit, bool* stopped) {
             *stopped = true;
             return Outcome::Return;
         }
-        if (c.pc == kThreadExit || c.pc == kRpcReturn) {
+        if (c.pc == kThreadExit || c.pc == kRpcReturn || c.pc == kExecReturn) {
             *stopped = true;
             return Outcome::Block;
         }
@@ -443,9 +443,26 @@ void Run(u64 slice) {
             best->ready = false;
             best->wait = Wait::Rpc;
             ServeNext(vm, *best);
+        } else if (best->c.pc == kExecReturn) {             // sceSifExecRequest's call returned
+            const RpcRequest& done = best->serving;
+            Memory& ee = GuestMemory();
+            const u32 answer = best->c.r[2];
+            for (u32 i = 0; i < done.receive_size && done.receive && answer; ++i)
+                ee.Write(done.receive + i, vm.Read(answer + i, 1), 1);
+            const RpcServerEntry& entry = vm.rpc_servers[done.server];
+            QueueRpcEnd(done.packet, entry.server, entry.buffer, entry.cbuffer);
+            best->c.pc = best->exec_return;
+            best->c.npc = best->exec_return + 4;
         } else if (best->c.pc == kThreadExit) {              // returned from its entry
             best->ready = false;
             best->wait = Wait::Dormant;
+            // A module's start routine: the thread in StartModule goes on.
+            for (auto& [id, waiter] : vm.threads) {
+                if (waiter.wait != Wait::Module || waiter.object != best->id) continue;
+                if (waiter.module_result != 0) vm.Write(waiter.module_result, u32(best->c.r[2]), 4);
+                waiter.c.r[2] = u32(waiter.module_id);
+                vm.MakeReady(waiter);
+            }
         } else if (outcome == Outcome::Yield && best->ready) {
             best->queued = ++vm.counter;                     // back of its priority's queue
         }
@@ -463,6 +480,9 @@ void RunModule(const std::string& file_name) { RunList().insert(Upper(file_name)
 
 bool RunsModule(const std::string& path) {
     std::string name = Upper(path);
+    // A module's own name can hold a '/' ("PlayOnline_Memory_Manager/SQUARE"):
+    // the whole name first, then the file name of a path.
+    if (RunList().count(name) != 0) return true;
     const std::size_t slash = name.find_last_of("\\/:");
     if (slash != std::string::npos) name = name.substr(slash + 1);
     const std::size_t version = name.find(';');
@@ -470,8 +490,156 @@ bool RunsModule(const std::string& path) {
     return RunList().count(name) != 0;
 }
 
+namespace {
+
+// A module linked into IOP memory, ready for its start routine.
+struct LinkedModule {
+    std::string path;
+    u32 base = 0, memsz = 0, entry = 0, gp = 0;
+    bool host_served = false;       // not run: the host provides its services
+};
+
+// Modules modload's LoadModuleBuffer linked, by module id, for StartModule.
+std::map<s32, LinkedModule>& Linked() {
+    static std::map<s32, LinkedModule> modules;
+    return modules;
+}
+s32 g_next_module_id = 1;
+
+// Copies, relocates and binds a module image; false if it is not one.
+// `at`: where it goes (LoadModuleBufferAddress); 0, the heap's choice.
+bool Link(const std::string& path, const std::vector<u8>& image, LinkedModule* out, u32 at = 0);
+// Starts a linked module's _start(argc, argv) as a thread; its id.
+// `stopping`: StopModule's call, argc -1 (the module's own stop request).
+u32 StartLoader(const LinkedModule& module, const std::vector<u8>& args, bool stopping = false);
+
+}  // namespace
+
 bool LoadModule(const std::string& path, const std::vector<u8>& image,
                 const std::vector<u8>& args, s32* result) {
+    Vm& vm = TheVm();
+    LinkedModule module;
+    if (!Link(path, image, &module)) return false;
+    const u32 loader_id = StartLoader(module, args);
+    const u64 deadline = vm.NowUs() + 5000000;      // it may wait on timers: real time
+    while (vm.threads[loader_id].wait != Wait::Dormant && vm.NowUs() < deadline) {
+        Run();
+        if (vm.threads[loader_id].wait != Wait::Dormant)
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    Thread& done = vm.threads[loader_id];
+    if (done.wait != Wait::Dormant) Stop(path + "'s start routine did not finish");
+    *result = s32(done.c.r[2]);
+    vm.Free(done.stack);
+    vm.threads.erase(loader_id);
+    Run();
+    return true;
+}
+
+// The name a module image's .iopmod section gives it ("sio2man"); empty if none.
+std::string ModuleName(const std::vector<u8>& image) {
+    auto u16at = [&](std::size_t o) { u16 v = 0; std::memcpy(&v, &image[o], 2); return v; };
+    auto u32at = [&](std::size_t o) { u32 v = 0; std::memcpy(&v, &image[o], 4); return v; };
+    const u32 shoff = u32at(0x20);
+    const u16 shentsize = u16at(0x2E), shnum = u16at(0x30);
+    std::string name;
+    for (u16 i = 0; i < shnum; ++i) {
+        const std::size_t sh = shoff + std::size_t(i) * shentsize;
+        if (sh + 24 > image.size() || u32at(sh + 4) != 0x70000080u) continue;
+        for (std::size_t k = u32at(sh + 16) + 0x1A; k < image.size() && image[k]; ++k)
+            name += char(image[k]);
+    }
+    return name;
+}
+
+s32 LinkModuleInMemory(u32 address, u32 at) {
+    Vm& vm = TheVm();
+    std::vector<u8> image = ModuleImageAt(vm, address);
+    if (image.empty()) return -1;
+    const std::string name = ModuleName(image);
+    LinkedModule module;
+    module.path = name.empty() ? "buffer@" + std::to_string(address) : name;
+    // As loadfile does: a module the port does not name to run is one whose
+    // services the host provides, and it runs nothing.
+    if (!RunsModule(module.path)) {
+        module.host_served = true;
+        Note("iop module " + module.path, "IOP: module " + module.path +
+                                               " loaded by a module (its services are the host's)");
+    } else if (!Link(module.path, image, &module, at)) {
+        return -1;
+    }
+    const s32 id = g_next_module_id++;
+    Linked()[id] = module;
+    return id;
+}
+
+StartOutcome StartLinkedModule(Vm& vm, Context& c, s32 id, const std::vector<u8>& args,
+                               u32 result_address) {
+    const auto found = Linked().find(id);
+    if (found == Linked().end()) return StartOutcome::UnknownModule;
+    if (found->second.host_served) {
+        // Started and stays resident, as the host's own services are - except
+        // the expansion bay's: the host has no DEV9 (no HDD, no network
+        // adapter), so dev9 does not stay (NO_RESIDENT_END), nor what needs it.
+        static const std::set<std::string> kNeedsDev9 = {"DEV9", "ATAD", "HDD", "PFS"};
+        const bool no_device = kNeedsDev9.count(Upper(found->second.path)) != 0;
+        const u32 start_result = no_device ? 1u : 0u;
+        if (result_address != 0) vm.Write(result_address, start_result, 4);
+        return StartOutcome::Finished;
+    }
+    const u32 loader_id = StartLoader(found->second, args);
+    Thread* caller = vm.Current();
+    if (caller == nullptr) Stop("StartModule outside a thread");
+    caller->module_result = result_address;
+    caller->module_id = id;
+    vm.Block(c, Wait::Module, loader_id);
+    return StartOutcome::Waiting;
+}
+
+StartOutcome StopLinkedModule(Vm& vm, Context& c, s32 id, const std::vector<u8>& args,
+                              u32 result_address) {
+    const auto found = Linked().find(id);
+    if (found == Linked().end()) return StartOutcome::UnknownModule;
+    if (found->second.host_served) {
+        // Stopped: the start routine's NO_RESIDENT_END.
+        if (result_address != 0) vm.Write(result_address, 1, 4);
+        return StartOutcome::Finished;
+    }
+    const u32 loader_id = StartLoader(found->second, args, true);
+    Thread* caller = vm.Current();
+    if (caller == nullptr) Stop("StopModule outside a thread");
+    caller->module_result = result_address;
+    caller->module_id = id;
+    vm.Block(c, Wait::Module, loader_id);
+    return StartOutcome::Waiting;
+}
+
+bool UnloadLinkedModule(s32 id) { return Linked().erase(id) != 0; }
+
+// The size of a module image in IOP memory, from its headers; empty if none.
+std::vector<u8> ModuleImageAt(Vm& vm, u32 address) {
+    if (vm.Read(address, 4) != 0x464C457Fu) return {};
+    const u32 phoff = vm.Read(address + 0x1C, 4), shoff = vm.Read(address + 0x20, 4);
+    const u32 phentsize = vm.Read(address + 0x2A, 2), phnum = vm.Read(address + 0x2C, 2);
+    const u32 shentsize = vm.Read(address + 0x2E, 2), shnum = vm.Read(address + 0x30, 2);
+    u32 size = shoff + shnum * shentsize;
+    for (u32 i = 0; i < phnum; ++i) {
+        const u32 ph = address + phoff + i * phentsize;
+        size = std::max(size, vm.Read(ph + 4, 4) + vm.Read(ph + 16, 4));
+    }
+    for (u32 i = 0; i < shnum; ++i) {
+        const u32 sh = address + shoff + i * shentsize;
+        const bool no_bits = vm.Read(sh + 4, 4) == 8;
+        size = std::max(size, vm.Read(sh + 16, 4) + (no_bits ? 0u : vm.Read(sh + 20, 4)));
+    }
+    std::vector<u8> image(size);
+    for (u32 i = 0; i < size; ++i) image[i] = u8(vm.Read(address + i, 1));
+    return image;
+}
+
+namespace {
+
+bool Link(const std::string& path, const std::vector<u8>& image, LinkedModule* out, u32 at) {
     Vm& vm = TheVm();
     auto u16at = [&](std::size_t o) { u16 v = 0; std::memcpy(&v, &image[o], 2); return v; };
     auto u32at = [&](std::size_t o) { u32 v = 0; std::memcpy(&v, &image[o], 4); return v; };
@@ -485,8 +653,9 @@ bool LoadModule(const std::string& path, const std::vector<u8>& image,
         if (u32at(ph) == 1) { offset = u32at(ph + 4); filesz = u32at(ph + 16); memsz = u32at(ph + 20); break; }
     }
     if (!memsz || offset + filesz > image.size()) return false;
-    const u32 base = vm.Allocate(memsz);
+    const u32 base = at != 0 ? at : vm.Allocate(memsz);
     if (!base) Stop("no IOP memory for " + path);
+    if (base + memsz > kRamSize) Stop(path + " does not fit at " + std::to_string(base));
     std::memcpy(vm.ram + base, &image[offset], filesz);
     // Relocations: every SHT_REL section, against the base.
     for (u16 i = 0; i < shnum; ++i) {
@@ -560,7 +729,25 @@ bool LoadModule(const std::string& path, const std::vector<u8>& image,
     }
     for (const std::string& name : missing)
         Note("iop missing " + name, "IOP: " + path + " imports " + name + ", which the host lacks");
-    // Start it: _start(argc, argv), argv[0] the path, then the argument strings.
+    out->path = path;
+    out->base = base;
+    out->memsz = memsz;
+    out->entry = base + entry;
+    // $gp as the IOP's module loader sets it: the base plus .iopmod's gp value
+    // (its third word). Its threads take it from there (StartThread).
+    out->gp = 0;
+    for (u16 i = 0; i < shnum; ++i) {
+        const std::size_t sh = shoff + std::size_t(i) * shentsize;
+        if (u32at(sh + 4) == 0x70000080u && u32at(sh + 20) >= 12)
+            out->gp = base + u32at(u32at(sh + 16) + 8);
+    }
+    return true;
+}
+
+u32 StartLoader(const LinkedModule& module, const std::vector<u8>& args, bool stopping) {
+    Vm& vm = TheVm();
+    const std::string& path = module.path;
+    // _start(argc, argv), argv[0] the path, then the argument strings.
     std::vector<std::string> words{path};
     std::string current;
     for (u8 ch : args) {
@@ -579,45 +766,30 @@ bool LoadModule(const std::string& path, const std::vector<u8>& image,
     }
     char line[160];
     std::snprintf(line, sizeof line, "IOP: running %s at 0x%08X (%u bytes), entry 0x%08X",
-                  path.c_str(), unsigned(base), unsigned(memsz), unsigned(base + entry));
+                  path.c_str(), unsigned(module.base), unsigned(module.memsz),
+                  unsigned(module.entry));
     Note("iop run " + path, line);
     // _start runs as a thread, as the IOP's module loader runs it: it may wait,
     // and it may ask for its own thread id. Its return value is the result.
     Thread loader;
     loader.id = vm.next_id++;
-    loader.entry = base + entry;
+    loader.entry = module.entry;
     loader.priority = 8;
     loader.stack_size = 0x1000;
     loader.stack = vm.Allocate(loader.stack_size);
-    loader.c.r[4] = u32(words.size());
+    loader.c.r[4] = stopping ? 0xFFFFFFFFu : u32(words.size());
     loader.c.r[5] = argv;
     loader.c.r[29] = loader.stack + loader.stack_size - 16;
     loader.c.r[31] = kThreadExit;
-    // $gp as the IOP's module loader sets it: the base plus .iopmod's gp value
-    // (its third word). Its threads take it from there (StartThread).
-    for (u16 i = 0; i < shnum; ++i) {
-        const std::size_t sh = shoff + std::size_t(i) * shentsize;
-        if (u32at(sh + 4) == 0x70000080u && u32at(sh + 20) >= 12)
-            loader.c.r[28] = base + u32at(u32at(sh + 16) + 8);
-    }
+    loader.c.r[28] = module.gp;
     loader.c.pc = loader.entry;
     loader.c.npc = loader.entry + 4;
     Thread& started = vm.threads[loader.id] = loader;
     vm.MakeReady(started);
-    const u64 deadline = vm.NowUs() + 5000000;      // it may wait on timers: real time
-    while (vm.threads[loader.id].wait != Wait::Dormant && vm.NowUs() < deadline) {
-        Run();
-        if (vm.threads[loader.id].wait != Wait::Dormant)
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
-    }
-    Thread& done = vm.threads[loader.id];
-    if (done.wait != Wait::Dormant) Stop(path + "'s start routine did not finish");
-    *result = s32(done.c.r[2]);
-    vm.Free(done.stack);
-    vm.threads.erase(loader.id);
-    Run();
-    return true;
+    return loader.id;
 }
+
+}  // namespace
 
 void ServeNext(Vm& vm, Thread& t) {
     auto& pending = vm.rpc_pending[t.rpc_queue];
@@ -673,7 +845,19 @@ void RpcCall(u32 server, u32 procedure, u32 size, u32 receive, u32 receive_size,
     RpcRequest request{server, procedure, size, receive, receive_size, packet};
     vm.rpc_pending[entry.queue].push_back(request);
     auto thread = vm.rpc_queues.find(entry.queue);
-    if (thread != vm.rpc_queues.end()) ServeNext(vm, vm.threads[thread->second]);
+    if (thread != vm.rpc_queues.end()) {
+        Thread& server_thread = vm.threads[thread->second];
+        if (server_thread.wait == Wait::Rpc) {
+            ServeNext(vm, server_thread);
+        } else if (!server_thread.ready && server_thread.wait == Wait::Sleep) {
+            // A server with its own loop (sceSifGetNextRequest): woken, as
+            // the SIF's handler wakes the queue's thread.
+            server_thread.c.r[2] = 0;
+            vm.MakeReady(server_thread);
+        } else if (server_thread.wait != Wait::Rpc) {
+            ++server_thread.wakeups;
+        }
+    }
     Run();
 }
 

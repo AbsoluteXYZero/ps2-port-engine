@@ -79,6 +79,7 @@ struct Thread {
     u32 waiting_on = 0;             // the semaphore, while Waiting
     s32 wakeups = 0;                // WakeupThread calls not yet consumed by a sleep
     bool suspended = false;         // SuspendThread: not run, whatever its state, until resumed
+    bool interrupts_enabled = true; // Status EIE: ei/di while it runs
     u64 runs = 0;                   // times the scheduler switched to it, for the report
     lifted::Context context = NewContext();
     std::vector<u32> calls;         // the guest call stack, for the report
@@ -693,6 +694,21 @@ void RaiseIntc(u32 cause) {
 
 u32 IntcStat() { return g_intc_stat.load(std::memory_order_relaxed); }
 void ClearIntcStat(u32 bits) { g_intc_stat.fetch_and(~bits, std::memory_order_relaxed); }
+
+bool InEeInterrupt() { return S().in_interrupt; }
+
+// Before the first thread runs, and in interrupt context, EIE stays as it is.
+bool InterruptsEnabled() {
+    Scheduler& s = S();
+    if (s.current == nullptr) return true;
+    return s.current->interrupts_enabled;
+}
+
+void SetInterruptsEnabled(bool enabled) {
+    Scheduler& s = S();
+    if (s.in_interrupt || s.current == nullptr) return;
+    s.current->interrupts_enabled = enabled;
+}
 
 void PostDmac(u32 channel) {
     S().pending_dmac |= 1u << channel;

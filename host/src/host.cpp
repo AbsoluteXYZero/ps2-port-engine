@@ -958,6 +958,30 @@ void TailCall(Context& c, u32 target, u32 /*return_address*/, u32 /*entry_sp*/) 
 
 void Syscall(Context& c) { ps2host::KernelSyscall(c); }
 
+// mfc0 and ei/di in a port (lifted.h). Status: IE set, EIE as the current
+// thread's ei/di left it, and EXL inside an interrupt handler. Every other
+// register reads as 0.
+namespace {
+constexpr u32 kCop0Status = 12;
+constexpr u32 kStatusIe = 1u << 0;
+constexpr u32 kStatusExl = 1u << 1;
+constexpr u32 kStatusEie = 1u << 16;
+
+u32 HostCop0(u32 reg) {
+    if (reg != kCop0Status) return 0u;
+    u32 status = kStatusIe;
+    if (ps2host::InterruptsEnabled()) status |= kStatusEie;
+    if (ps2host::InEeInterrupt()) status |= kStatusExl;
+    return status;
+}
+
+const bool kCop0HooksInstalled = [] {
+    g_cop0_reader = HostCop0;
+    g_interrupt_switch = ps2host::SetInterruptsEnabled;
+    return true;
+}();
+}  // namespace
+
 // vcallms: VU0's registers are the ones macro mode uses, so the microprogram
 // runs on the calling thread's and leaves its results there.
 void Vcallms(Context& c, u32 address) {

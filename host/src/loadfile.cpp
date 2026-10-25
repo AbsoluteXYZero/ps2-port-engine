@@ -193,4 +193,6 @@ void UseIopImage(const std::string& path) {
 
 const char* IopRelease() { return g_version; }
 
+void SetIopRelease(const char* release) { std::memcpy(g_version, release, 4); }
+
 }  // namespace ps2host

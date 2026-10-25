@@ -470,5 +470,24 @@ class TestLiftRefusals(unittest.TestCase):
         self.assertEqual(text.count("c.r[2] = lifted::Sx32"), 2)
 
 
+class Cop0ReadTest(unittest.TestCase):
+    def test_mfc0_status_reads_through_the_reader(self):
+        # mfc0 $v0, Status ; jr $ra ; nop
+        mfc0_v0_status = (0x10 << 26) | (0 << 21) | (V0 << 16) | (12 << 11)
+        image = struct.pack("<3I", mfc0_v0_status, JR_RA, NOP)
+        text = lift.lift_function(image, BASE, BASE, BASE + 12)
+        self.assertIn("lifted::ReadCop0(12u)", text)
+        self.assertNotIn("v0 = 0ull", text)
+
+    def test_ei_and_di_go_through_the_switch(self):
+        # di ; ei ; jr $ra ; nop
+        di = (0x10 << 26) | (0x10 << 21) | 0x39
+        ei = (0x10 << 26) | (0x10 << 21) | 0x38
+        image = struct.pack("<4I", di, ei, JR_RA, NOP)
+        text = lift.lift_function(image, BASE, BASE, BASE + 16)
+        self.assertIn("lifted::SetInterruptsEnabled(false);", text)
+        self.assertIn("lifted::SetInterruptsEnabled(true);", text)
+
+
 if __name__ == "__main__":
     unittest.main()

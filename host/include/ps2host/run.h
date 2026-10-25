@@ -127,11 +127,17 @@ void RequestDelivery();
 void QueueRpcEnd(const std::vector<u8>& request, u32 server, u32 buffer, u32 cbuffer);
 /* The IOP services the engine implements: CD/DVD (cdvd.cpp), ... */
 void InstallIopServers();
+/* The CD/DVD drive's clock, as sceCdReadClock gives it: sceCdCLOCK's 8 bytes,
+   BCD (cdvd.cpp). */
+void ReadCdClock(u8 clock[8]);
 void InstallFileIo();
 void InstallLoadFile();
 /* The release of the IOP's SDK modules ("2800"): the ROM's, or the replacement
    image's the IOP was rebooted with. Four characters, not terminated. */
 const char* IopRelease();
+/* A port's: the release its game's SDK libraries check loadfile and fileio
+   for ("2305"), where its IOP image does not say. Four characters. */
+void SetIopRelease(const char* release);
 /* The IOP rebooted with a replacement image from the disc (IOPRPnnn.IMG):
    the releases of its modules - loadfile's answers its version check. */
 void UseIopImage(const std::string& path);
@@ -563,6 +569,11 @@ void AdvanceClock(u64 ns);
 void RaiseIntc(u32 cause);
 /* INTC_STAT: the causes raised (a frame's vertical blanks, RaiseIntc's), and
    clearing those written as 1 (threads.cpp). */
+/* An EE interrupt handler or alarm callback runs now (threads.cpp). */
+bool InEeInterrupt();
+/* The current thread's Status EIE, which ei/di set (threads.cpp). */
+bool InterruptsEnabled();
+void SetInterruptsEnabled(bool enabled);
 u32 IntcStat();
 void ClearIntcStat(u32 bits);
 /* Sound (audio.cpp): opened with --audio; the SPU2 hands it 16-bit stereo

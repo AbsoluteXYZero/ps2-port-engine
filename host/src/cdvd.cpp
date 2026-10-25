@@ -77,23 +77,9 @@ u8 Bcd(int value) { return u8(((value / 10) << 4) | (value % 10)); }
 std::vector<u8> SCommand(u32 procedure, const std::vector<u8>& /*data*/) {
     switch (procedure) {
         case 0x01: {                                    // sceCdReadClock: result, sceCdCLOCK
-            // With --virtual-time the clock starts at a fixed date and follows
-            // the virtual clock: games seed their random choices from it
-            // (Burnout 3 its EA Trax playlist), and a scripted run must repeat.
-            std::tm local{};
-            if (VirtualClock()) {
-                const std::time_t start = 1094558400;   // 2004-09-07 12:00:00 UTC, Burnout 3's release
-                const std::time_t now = start + std::time_t(ClockNs() / 1000000000ull);
-                gmtime_s(&local, &now);
-            } else {
-                const std::time_t now = std::time(nullptr);
-                localtime_s(&local, &now);
-            }
             std::vector<u8> reply = Word(1);
-            // sceCdCLOCK { stat, second, minute, hour, pad, day, month, year }, BCD
-            const u8 clock[8] = {0, Bcd(local.tm_sec), Bcd(local.tm_min), Bcd(local.tm_hour), 0,
-                                 Bcd(local.tm_mday), Bcd(local.tm_mon + 1),
-                                 Bcd(local.tm_year % 100)};
+            u8 clock[8];
+            ReadCdClock(clock);
             reply.insert(reply.end(), clock, clock + 8);
             return reply;
         }
@@ -199,6 +185,30 @@ std::vector<u8> NCommand(u32 procedure, const std::vector<u8>& data) {
 }
 
 }  // namespace
+
+void ReadCdClock(u8 clock[8]) {
+    // With --virtual-time the clock starts at a fixed date and follows
+    // the virtual clock: games seed their random choices from it
+    // (Burnout 3 its EA Trax playlist), and a scripted run must repeat.
+    std::tm local{};
+    if (VirtualClock()) {
+        const std::time_t start = 1094558400;   // 2004-09-07 12:00:00 UTC, Burnout 3's release
+        const std::time_t now = start + std::time_t(ClockNs() / 1000000000ull);
+        gmtime_s(&local, &now);
+    } else {
+        const std::time_t now = std::time(nullptr);
+        localtime_s(&local, &now);
+    }
+    // sceCdCLOCK { stat, second, minute, hour, pad, day, month, year }, BCD
+    clock[0] = 0;
+    clock[1] = Bcd(local.tm_sec);
+    clock[2] = Bcd(local.tm_min);
+    clock[3] = Bcd(local.tm_hour);
+    clock[4] = 0;
+    clock[5] = Bcd(local.tm_mday);
+    clock[6] = Bcd(local.tm_mon + 1);
+    clock[7] = Bcd(local.tm_year % 100);
+}
 
 void InstallIopServers() {
     InstallFileIo();
