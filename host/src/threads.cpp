@@ -132,6 +132,7 @@ struct Scheduler {
     s64 loop_budget = 0;
     u64 frames = 0;
     bool in_interrupt = false;
+    bool interrupt_eie = true;              // Status EIE while a handler runs (ei/di in it)
     lifted::Context interrupt_context = NewContext();
     u32 pending_dmac = 0;                   // channels whose interrupt waits
     u32 dmac_missed = 0;                    // channels that ended while their interrupt was off
@@ -225,6 +226,7 @@ bool RunHandlers(const std::map<u32, Handler>& handlers, u32 cause) {
         c.budget = StopRequested() ? -1 : s.loop_budget;     // a handler stops too
         const bool nested = s.in_interrupt;
         s.in_interrupt = true;
+        s.interrupt_eie = true;
         Dispatch(c, h.function);
         s.in_interrupt = nested;
         ran = true;
@@ -263,6 +265,7 @@ bool DeliverAlarms() {
         c.budget = StopRequested() ? -1 : s.loop_budget;
         const bool nested = s.in_interrupt;
         s.in_interrupt = true;
+        s.interrupt_eie = true;
         Dispatch(c, alarm.callback);
         s.in_interrupt = nested;
         ran = true;
@@ -703,16 +706,22 @@ void ClearIntcStat(u32 bits) { g_intc_stat.fetch_and(~bits, std::memory_order_re
 
 bool InEeInterrupt() { return S().in_interrupt; }
 
-// Before the first thread runs, and in interrupt context, EIE stays as it is.
+// A handler has an EIE of its own (set as it starts); before the first
+// thread runs, EIE stays set.
 bool InterruptsEnabled() {
     Scheduler& s = S();
+    if (s.in_interrupt) return s.interrupt_eie;
     if (s.current == nullptr) return true;
     return s.current->interrupts_enabled;
 }
 
 void SetInterruptsEnabled(bool enabled) {
     Scheduler& s = S();
-    if (s.in_interrupt || s.current == nullptr) return;
+    if (s.in_interrupt) {
+        s.interrupt_eie = enabled;
+        return;
+    }
+    if (s.current == nullptr) return;
     s.current->interrupts_enabled = enabled;
 }
 
