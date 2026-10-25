@@ -567,6 +567,11 @@ void SetGpuPipelineHints(const u32* keys, std::size_t count);
 void AdvanceClock(u64 ns);
 /* Run the INTC handlers for `cause`, if it is enabled (threads.cpp). */
 void RaiseIntc(u32 cause);
+/* An INTC cause raised from another thread: delivered on the EE's next loop
+   head or wait (threads.cpp). */
+void PostIntc(u32 cause);
+/* The GS interrupt mask the program set with GsPutIMR (kernel.cpp). */
+u64 GsImr();
 /* INTC_STAT: the causes raised (a frame's vertical blanks, RaiseIntc's), and
    clearing those written as 1 (threads.cpp). */
 /* An EE interrupt handler or alarm callback runs now (threads.cpp). */

@@ -87,6 +87,7 @@ void SetDStat(u32 value) {
     *reinterpret_cast<u32*>(GuestMemory().Translate(kDStat, 4)) = value;
 }
 constexpr u32 kGsCsr = 0x12001000u;
+std::atomic<bool> g_gs_finish{false};       // CSR's FINISH (on_finish)
 constexpr u32 kGifStat = 0x10003020u;
 constexpr u32 kGifStatM3P = 1u << 1;
 constexpr u32 kGifStatFqcShift = 24, kGifStatFqc = 0x1Fu << kGifStatFqcShift;
@@ -856,10 +857,20 @@ void InstallDevices() {
             for (u32 word : words) Vif1().Word(word);
         });
     });
+    // FINISH: set when a FINISH register write is drawn, cleared by writing
+    // 1 to CSR bit 1; the GS interrupt (INTC 0) unless IMR masks it (bit 9).
+    gs::TheGs().on_finish = [] {
+        g_gs_finish = true;
+        if (!(GsImr() & (1u << 9))) PostIntc(0);
+    };
+    m.OnWrite(kGsCsr, [](u32, u64 value) {
+        if (value & 2) g_gs_finish = false;
+    });
     m.OnRead(kGsCsr, [](u32, u64 stored) {
         static u64 field = 0;
         field ^= 1u << 13;                          // FIELD alternates each frame
-        return (stored & ~u64(1u << 13)) | field | (1u << 3);   // VSINT pending
+        const u64 finish = g_gs_finish ? 2u : 0u;
+        return (stored & ~u64((1u << 13) | 2u)) | field | finish | (1u << 3);   // VSINT pending
     });
     m.OnRead(0x1000F000u, [](u32, u64) { return u64(IntcStat()); });     // INTC_STAT
     m.OnWrite(0x1000F000u, [](u32, u64 value) { ClearIntcStat(u32(value) & 0x7FFFu); });

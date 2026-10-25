@@ -277,4 +277,6 @@ void KernelSyscall(lifted::Context& c) {
     }
 }
 
+u64 GsImr() { return K().gs_imr; }
+
 }  // namespace ps2host

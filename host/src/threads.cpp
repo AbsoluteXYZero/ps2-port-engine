@@ -320,8 +320,14 @@ bool DeliverFrame() {
     return ran;
 }
 
+// INTC causes raised from another thread (PostIntc): the GS thread's FINISH.
+std::atomic<u32> g_posted_intc{0};
+
 void DeliverPendingDmac() {
     Scheduler& s = S();
+    const u32 posted = g_posted_intc.exchange(0, std::memory_order_acq_rel);
+    for (u32 cause = 0; cause < 32; ++cause)
+        if ((posted >> cause) & 1) RaiseIntc(cause);
     while (s.pending_dmac) {
         u32 channel = 0;
         while (!((s.pending_dmac >> channel) & 1)) ++channel;
@@ -709,6 +715,8 @@ void SetInterruptsEnabled(bool enabled) {
     if (s.in_interrupt || s.current == nullptr) return;
     s.current->interrupts_enabled = enabled;
 }
+
+void PostIntc(u32 cause) { g_posted_intc.fetch_or(1u << cause, std::memory_order_acq_rel); }
 
 void PostDmac(u32 channel) {
     S().pending_dmac |= 1u << channel;

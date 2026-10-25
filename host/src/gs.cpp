@@ -250,6 +250,10 @@ void Gs::WriteRegister(u32 address, u64 value) {
     ++register_writes_[address & 0xFF];
     switch (address) {
         case 0x00: prim_ = value; queued_ = 0; strip_ = 0; break;
+        case 0x61:                                  // FINISH
+            Finish();
+            if (on_finish) on_finish();
+            break;
         case 0x01: rgbaq_ = value; rgba_source_ = g_dma_source; break;
         case 0x02: st_ = value; break;
         case 0x03: uv_ = value; break;

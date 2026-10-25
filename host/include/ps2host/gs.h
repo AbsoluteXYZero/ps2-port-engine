@@ -176,6 +176,9 @@ public:
        model's CLUT then keeps its old entries for those (on_memory is not
        called, and nothing reads them but that renderer). */
     std::function<bool(u64 tex0, u64 texa)> on_clut_load;
+    /* A FINISH register write, the drawing before it done (gs.cpp): the
+       port sets CSR's FINISH and raises the GS interrupt (devices.cpp). */
+    std::function<void()> on_finish;
     /* A transfer into local memory that Touch announced is done: its last
        pixel written (the GPU bridge patches what it holds newer then). */
     std::function<void()> on_transfer_done;
