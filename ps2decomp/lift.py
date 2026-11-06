@@ -91,6 +91,8 @@ _FLOAT_COMPARE = {"c.eq.s": "==", "c.lt.s": "<", "c.le.s": "<="}
 _TRAPS = {"teq": ("==", "u64"), "tne": ("!=", "u64"), "tge": (">=", "s64"),
           "tgeu": (">=", "u64"), "tlt": ("<", "s64"), "tltu": ("<", "u64")}
 _NOTHING = {"nop", "sync", "cache", "pref"}
+# rd's four words, by which of rt's each is.
+_WORD_ORDERS = {"pexew": (2, 1, 0, 3), "prot3w": (1, 2, 0, 3), "pexcw": (0, 2, 1, 3)}
 _LANES = {"pmaxw": "kPmaxw", "pminw": "kPminw", "psubw": "kPsubw", "padduw": "kPadduw",
           "paddub": "kPaddub", "pabsw": "kPabsw", "paddw": "kPaddw", "paddh": "kPaddh",
           "pcgtb": "kPcgtb", "pcgth": "kPcgth", "pcgtw": "kPcgtw", "pceqb": "kPceqb",
@@ -252,6 +254,34 @@ def statement(ins) -> str:
         if rd == 0:
             return ""
         return "{ u64 lo = %s, hi = %s; c.r[%d] = lo; c.rh[%d] = hi; }" % (b, a, rd, rd)
+    if m in _WORD_ORDERS:
+        if rd == 0:
+            return ""
+        i, j, k, l = _WORD_ORDERS[m]
+        return ("{ const u64 q[2] = {%s, c.rh[%d]}; const u32 w[4] = {(u32)q[0], (u32)(q[0] >> 32), "
+                "(u32)q[1], (u32)(q[1] >> 32)}; c.r[%d] = (u64)w[%d] | (u64)w[%d] << 32; "
+                "c.rh[%d] = (u64)w[%d] | (u64)w[%d] << 32; }" % (b, rt, rd, i, j, rd, k, l))
+    if m == "psubsw":
+        if rd == 0:
+            return ""
+        return "lifted::SubtractSaturatedWords(c.r[%d], c.rh[%d], %s, c.rh[%d], %s, c.rh[%d]);" % (
+            rd, rd, a, rs, b, rt)
+    if m == "psllvw":
+        if rd == 0:
+            return ""
+        return ("{ const u64 low = lifted::Sx32((u32)%s << (%s & 31)), "
+                "high = lifted::Sx32((u32)c.rh[%d] << (c.rh[%d] & 31)); "
+                "c.r[%d] = low; c.rh[%d] = high; }" % (b, a, rt, rs, rd, rd))
+    if m == "pdivbw":
+        # The four registers by name, so that structuring finds them.
+        return ("lifted::DivideWordsByHalfword(c.lo, c.hi, c.lo1, c.hi1, %s, c.rh[%d], (s16)%s);"
+                % (a, rs, b))
+    if m == "pmfhi":
+        if rd == 0:
+            return ""
+        return "{ const u64 low = c.hi, high = c.hi1; c.r[%d] = low; c.rh[%d] = high; }" % (rd, rd)
+    if m == "pmthi":
+        return "{ c.hi = %s; c.hi1 = c.rh[%d]; }" % (a, rs)
     if m == "pcpyud":
         if rd == 0:
             return ""

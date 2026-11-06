@@ -236,6 +236,14 @@ def programs():
         cop2 | (2 << 21) | (V1 << 16) | (2 << 11),                   # cfc2 $v1, vi2
         JR_RA, cop2 | (1 << 21) | (T2 << 16) | (9 << 11),            # qmfc2 $t2, vf9
     ])
+    add("mmi_words", [
+        r_type(0x09, A1, A0, T0, 0x0E, op=0x1C), r_type(0x09, A3, A2, T1, 0x0E, op=0x1C),
+        mmi_word("pexew", T2, 0, T0), mmi_word("prot3w", T3, 0, T1),
+        mmi_word("pexcw", T4, 0, T0), mmi_word("psubsw", T5, T0, T1),
+        mmi_word("psllvw", T6, T1, T0), mmi_word("pdivbw", 0, T0, T1),
+        mmi_word("pmfhi", T7, 0, 0), mmi_word("pmthi", 0, T1, 0),
+        JR_RA, NOP,
+    ])
     cfc2 = lambda rt, reg: cop2 | (2 << 21) | (rt << 16) | (reg << 11)
     ctc2 = lambda rt, reg: cop2 | (6 << 21) | (rt << 16) | (reg << 11)
     add("vu0_flags", [
@@ -361,6 +369,9 @@ class TestLift(unittest.TestCase):
 
     def test_vu0_macro_mode(self):
         self.check("vu0")
+
+    def test_mmi_word_moves_saturation_and_division(self):
+        self.check("mmi_words")
 
     def test_vu0_flags(self):
         self.check("vu0_flags")

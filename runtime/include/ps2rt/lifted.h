@@ -259,6 +259,46 @@ constexpr PS2RT_VU_INLINE FmacForm FmacFormOf(u32 word) {
     return funct < 0x3C ? Special1Form(funct) : AccumulatorFormOf((word & 3) | ((word >> 4) & 0x7C));
 }
 
+/* psubsw: four signed words subtracted, saturating. */
+inline u32 SubtractSaturated(u32 a, u32 b) {
+    const s64 difference = (s64)(s32)a - (s64)(s32)b;
+    if (difference > 0x7FFFFFFFll) return 0x7FFFFFFFu;
+    if (difference < -0x80000000ll) return 0x80000000u;
+    return (u32)difference;
+}
+inline void SubtractSaturatedWords(u64& lo, u64& hi, u64 alo, u64 ahi, u64 blo, u64 bhi) {
+    const u32 w0 = SubtractSaturated((u32)alo, (u32)blo);
+    const u32 w1 = SubtractSaturated((u32)(alo >> 32), (u32)(blo >> 32));
+    const u32 w2 = SubtractSaturated((u32)ahi, (u32)bhi);
+    const u32 w3 = SubtractSaturated((u32)(ahi >> 32), (u32)(bhi >> 32));
+    lo = (u64)w0 | (u64)w1 << 32;
+    hi = (u64)w2 | (u64)w3 << 32;
+}
+
+/* pdivbw: four signed words by a signed halfword, LO the quotients and HI the
+   remainders; by 0 and at the overflow, what the hardware leaves. */
+inline void DivideWordsByHalfword(u64& lo, u64& hi, u64& lo1, u64& hi1, u64 alo, u64 ahi, s16 divisor) {
+    const s32 words[4] = {(s32)alo, (s32)(alo >> 32), (s32)ahi, (s32)(ahi >> 32)};
+    u32 quotient[4], remainder[4];
+    for (int i = 0; i < 4; ++i) {
+        const s32 number = words[i];
+        if (number == (s32)0x80000000 && divisor == -1) {
+            quotient[i] = 0x80000000u;
+            remainder[i] = 0;
+        } else if (divisor == 0) {
+            quotient[i] = number < 0 ? 1u : 0xFFFFFFFFu;
+            remainder[i] = (u32)number;
+        } else {
+            quotient[i] = (u32)(number / divisor);
+            remainder[i] = (u32)(number % divisor);
+        }
+    }
+    lo = (u64)quotient[0] | (u64)quotient[1] << 32;
+    lo1 = (u64)quotient[2] | (u64)quotient[3] << 32;
+    hi = (u64)remainder[0] | (u64)remainder[1] << 32;
+    hi1 = (u64)remainder[2] | (u64)remainder[3] << 32;
+}
+
 /* Macro mode's flags after an FMAC: MAC's zero (bits 0-3) and sign (bits 4-7)
    for the lanes dest names, bit 3 x to bit 0 w, and Status's zero and sign
    with their sticky bits. Overflow and underflow are not modelled: they read

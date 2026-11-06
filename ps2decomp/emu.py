@@ -1249,7 +1249,80 @@ def _op_pmulth(m: Machine, ins) -> None:
     _q_set(m, ins.rd, sum(products[2*i] << (32*i) for i in range(4)))
 
 
+def _word_order(order):
+    """rd takes rt's four words in `order` (pexew, prot3w, pexcw)."""
+    def run(m: Machine, ins) -> None:
+        q = _q_get(m, ins.rt)
+        words = [(q >> (32 * i)) & MASK32 for i in order]
+        _q_set(m, ins.rd, sum(word << (32 * i) for i, word in enumerate(words)))
+    return run
+
+
+def _op_psubsw(m: Machine, ins) -> None:
+    """Four signed words subtracted, saturating."""
+    a, b = _q_get(m, ins.rs), _q_get(m, ins.rt)
+    signed = _signed(32)
+    out = 0
+    for i in range(4):
+        difference = signed((a >> (32 * i)) & MASK32) - signed((b >> (32 * i)) & MASK32)
+        difference = max(-0x80000000, min(0x7FFFFFFF, difference))
+        out |= (difference & MASK32) << (32 * i)
+    _q_set(m, ins.rd, out)
+
+
+def _op_psllvw(m: Machine, ins) -> None:
+    """rt's words 0 and 2, each shifted by rs's word in place, sign-extended to 64 bits."""
+    a, b = _q_get(m, ins.rs), _q_get(m, ins.rt)
+    signed = _signed(32)
+    out = 0
+    for i in (0, 2):
+        word = ((b >> (32 * i)) & MASK32) << ((a >> (32 * i)) & 31)
+        out |= (signed(word & MASK32) & MASK64) << (32 * i)
+    _q_set(m, ins.rd, out)
+
+
+def _op_pdivbw(m: Machine, ins) -> None:
+    """rs's four signed words by rt's low signed halfword: LO the quotients, HI the
+    remainders. By 0 and at the overflow, what the hardware leaves (as div does)."""
+    a = _q_get(m, ins.rs)
+    signed = _signed(32)
+    divisor = _signed(16)(m.get(ins.rt) & 0xFFFF)
+    quotients, remainders = [], []
+    for i in range(4):
+        number = signed((a >> (32 * i)) & MASK32)
+        if number == -0x80000000 and divisor == -1:
+            quotient, remainder = number, 0
+        elif divisor == 0:
+            quotient, remainder = (1 if number < 0 else -1), number
+        else:
+            size = abs(number) // abs(divisor)
+            quotient = size if (number < 0) == (divisor < 0) else -size
+            remainder = number - quotient * divisor
+        quotients.append(quotient & MASK32)
+        remainders.append(remainder & MASK32)
+    m.lo = quotients[0] | quotients[1] << 32
+    m.lo1 = quotients[2] | quotients[3] << 32
+    m.hi = remainders[0] | remainders[1] << 32
+    m.hi1 = remainders[2] | remainders[3] << 32
+
+
+def _op_pmfhi(m: Machine, ins) -> None:
+    _q_set(m, ins.rd, m.hi | m.hi1 << 64)
+
+
+def _op_pmthi(m: Machine, ins) -> None:
+    m.hi, m.hi1 = m.get(ins.rs), m.regs_hi[ins.rs]
+
+
 _HANDLERS = {
+    "pexew": _word_order((2, 1, 0, 3)),
+    "prot3w": _word_order((1, 2, 0, 3)),
+    "pexcw": _word_order((0, 2, 1, 3)),
+    "psubsw": _op_psubsw,
+    "psllvw": _op_psllvw,
+    "pdivbw": _op_pdivbw,
+    "pmfhi": _op_pmfhi,
+    "pmthi": _op_pmthi,
     "pmulth": _op_pmulth,
     # MMI (128-bit integer SIMD) subset
     "pand": _q_bitwise(lambda a, b: a & b),
