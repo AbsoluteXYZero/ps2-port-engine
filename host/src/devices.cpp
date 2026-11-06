@@ -314,6 +314,20 @@ std::string Walk(const Channel& ch, u32 chcr, bool describe) {
     Memory& m = GuestMemory();
     g_walk_waiting = false;
     if (ch.base == 0x1000D000u || ch.base == 0x1000D400u) return Scratchpad(ch, chcr, describe);
+    // VIF1 with DIR 0 runs the other way: what the GS sends back (TRXDIR 1),
+    // into memory at MADR. Everything queued before it lands first.
+    if (ch.base == kVif1Base && !(chcr & 1)) {
+        JoinVif1();
+        SyncGs();
+        const u32 madr = u32(m.Read(ch.base + kMadr, 4)), qwc = u32(m.Read(ch.base + kQwc, 4));
+        std::vector<u8> bytes(std::size_t(qwc) * 16);
+        gs::TheGs().ReadTransfer(bytes.data(), u32(bytes.size()));
+        m.WriteBytes(madr, bytes.data(), bytes.size());
+        *Register(ch.base + kMadr) = madr + 16 * qwc;
+        *Register(ch.base + kQwc) = 0;
+        if (!describe) return {};
+        return std::to_string(qwc) + " quadwords from the GS";
+    }
     DmaChannelState state{chcr, u32(m.Read(ch.base + kMadr, 4)), u32(m.Read(ch.base + kQwc, 4)),
                           u32(m.Read(ch.base + kTadr, 4)), u32(m.Read(ch.base + kAsr0, 4)),
                           u32(m.Read(ch.base + kAsr1, 4))};

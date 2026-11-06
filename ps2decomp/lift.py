@@ -254,6 +254,37 @@ def statement(ins) -> str:
         if rd == 0:
             return ""
         return "{ u64 lo = %s, hi = %s; c.r[%d] = lo; c.rh[%d] = hi; }" % (b, a, rd, rd)
+    if m in ("paddsw", "paddsh"):
+        if rd == 0:
+            return ""
+        helper = "AddSaturatedWords" if m == "paddsw" else "AddSaturatedHalfwords"
+        return "lifted::%s(c.r[%d], c.rh[%d], %s, c.rh[%d], %s, c.rh[%d]);" % (
+            helper, rd, rd, a, rs, b, rt)
+    if m == "ppacw":
+        if rd == 0:
+            return ""
+        return ("{ const u64 first = %s, second = c.rh[%d], third = %s, fourth = c.rh[%d]; "
+                "c.r[%d] = (u64)(u32)first | second << 32; "
+                "c.rh[%d] = (u64)(u32)third | fourth << 32; }" % (b, rt, a, rs, rd, rd))
+    if m == "pmflo":
+        if rd == 0:
+            return ""
+        return "{ const u64 low = c.lo, high = c.lo1; c.r[%d] = low; c.rh[%d] = high; }" % (rd, rd)
+    if m == "pmtlo":
+        return "{ c.lo = %s; c.lo1 = c.rh[%d]; }" % (a, rs)
+    if m in ("pmultw", "pmaddh") or m.startswith("pmfhl."):
+        # Results by reference, named, so that structuring finds them; rd 0 keeps 0.
+        out_lo, out_hi = ("c.r[%d]" % rd, "c.rh[%d]" % rd) if rd else ("spare[0]", "spare[1]")
+        if m == "pmultw":
+            call = "lifted::MultiplyWords(%s, %s, c.lo, c.hi, c.lo1, c.hi1, %s, c.rh[%d], %s, c.rh[%d]);" % (
+                out_lo, out_hi, a, rs, b, rt)
+        elif m == "pmaddh":
+            call = "lifted::MultiplyAddHalfwords(%s, %s, c.lo, c.hi, c.lo1, c.hi1, %s, c.rh[%d], %s, c.rh[%d]);" % (
+                out_lo, out_hi, a, rs, b, rt)
+        else:
+            fmt = ("lw", "uw", "slw", "lh", "sh").index(m.split(".")[1])
+            call = "lifted::MoveFromHiLo(%s, %s, c.lo, c.hi, c.lo1, c.hi1, %d);" % (out_lo, out_hi, fmt)
+        return call if rd else "{ u64 spare[2]; %s }" % call
     if m in _WORD_ORDERS:
         if rd == 0:
             return ""

@@ -78,6 +78,8 @@ public:
     /* Instruction memory was written (MPG, or a store into it): compiled
        programs are compared with it again before they next run. */
     void MicroWritten() { ++micro_generation_; }
+    /* Where the interpreter is, and where its run began: for a stop's report. */
+    u32 running_pc = 0, run_start = 0;
 
     /* Runs from instruction address `pc` (bytes) to the end of the program;
        returns the instruction pairs executed. Stops after `limit` regardless. */

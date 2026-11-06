@@ -244,6 +244,18 @@ def programs():
         mmi_word("pmfhi", T7, 0, 0), mmi_word("pmthi", 0, T1, 0),
         JR_RA, NOP,
     ])
+    add("mmi_hilo", [
+        r_type(0x09, A1, A0, T0, 0x0E, op=0x1C), r_type(0x09, A3, A2, T1, 0x0E, op=0x1C),
+        mmi_word("paddsw", T2, T0, T1), mmi_word("paddsh", T3, T0, T1),
+        mmi_word("ppacw", T4, T0, T1), mmi_word("pmultw", T5, T0, T1),
+        mmi_word("pmaddh", T6, T0, T1), mmi_word("pmflo", T7, 0, 0),
+        mmi_word("pmtlo", 0, T1, 0),
+        r_type(0x30, 0, 0, T8, 0x00, op=0x1C), r_type(0x30, 0, 0, T9, 0x01, op=0x1C),
+        r_type(0x30, 0, 0, S0, 0x02, op=0x1C), r_type(0x30, 0, 0, A0, 0x03, op=0x1C),
+        r_type(0x30, 0, 0, A1, 0x04, op=0x1C),
+        mmi_word("pmaddh", 0, T0, T1),
+        JR_RA, NOP,
+    ])
     cfc2 = lambda rt, reg: cop2 | (2 << 21) | (rt << 16) | (reg << 11)
     ctc2 = lambda rt, reg: cop2 | (6 << 21) | (rt << 16) | (reg << 11)
     add("vu0_flags", [
@@ -372,6 +384,9 @@ class TestLift(unittest.TestCase):
 
     def test_mmi_word_moves_saturation_and_division(self):
         self.check("mmi_words")
+
+    def test_mmi_saturated_adds_and_hi_lo(self):
+        self.check("mmi_hilo")
 
     def test_vu0_flags(self):
         self.check("vu0_flags")

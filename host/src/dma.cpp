@@ -65,11 +65,45 @@ DmaOutcome SendDmaBlocks(DmaChannelState& ch, const DmaBlockSink& word, std::uin
                          bool tags, const DmaRing* ring) {
     DmaOutcome outcome;
     const std::uint32_t mode = (ch.chcr >> 2) & 3;
+    // Inside an MFIFO ring, addresses wrap at its end, and only what SPR_FROM
+    // has written can be read: a packet can span two of its transfers.
+    auto wrap = [ring](std::uint32_t address) {
+        if (ring == nullptr) return address;
+        return ring->base | (address & ring->mask);
+    };
+    auto send = [&](std::uint32_t data, std::uint32_t quadwords) {
+        const bool in_ring = ring != nullptr && (data & ~ring->mask) == ring->base;
+        if (!in_ring) {
+            Send(data, quadwords, outcome, word);
+            return quadwords;
+        }
+        const std::uint32_t written = ((ring->write - data) & ring->mask) / 16;
+        const std::uint32_t sent = quadwords < written ? quadwords : written;
+        const std::uint32_t to_end = (ring->mask + 1 - (data - ring->base)) / 16;
+        const std::uint32_t first = sent < to_end ? sent : to_end;
+        Send(data, first, outcome, word);
+        if (sent > first) Send(ring->base, sent - first, outcome, word);
+        return sent;
+    };
     // Normal mode, or a chain resumed with QWC still owed: data from MADR first.
     if (ch.qwc) {
-        Send(ch.madr, ch.qwc, outcome, word);
-        ch.madr += 16 * ch.qwc;
-        ch.qwc = 0;
+        const std::uint32_t owed = ch.qwc;
+        const std::uint32_t sent = send(ch.madr, owed);
+        ch.madr = ring != nullptr ? wrap(ch.madr + 16 * sent) : ch.madr + 16 * sent;
+        ch.qwc = owed - sent;
+        if (ch.qwc) {                                   // the writer is behind again
+            outcome.waiting = true;
+            return outcome;
+        }
+        if (ring != nullptr) {
+            // The tag whose data this ended: CHCR's TAG field holds it.
+            const std::uint32_t id = (ch.chcr >> 28) & 7;
+            const bool interrupts = ((ch.chcr >> 7) & 1) && (ch.chcr >> 31);
+            if (id == 0 || id == 7 || interrupts) {
+                outcome.ended = true;
+                return outcome;
+            }
+        }
     }
     if (mode != 1) {
         outcome.ended = true;
@@ -83,11 +117,6 @@ DmaOutcome SendDmaBlocks(DmaChannelState& ch, const DmaBlockSink& word, std::uin
     const bool transfer_tags = tags && ((ch.chcr >> 6) & 1), irq_ends = (ch.chcr >> 7) & 1;
     std::uint32_t depth = (ch.chcr >> 4) & 3;       // ASP: call stack depth
     Memory& m = GuestMemory();
-    // Inside an MFIFO ring, addresses wrap at its end.
-    auto wrap = [ring](std::uint32_t address) {
-        if (ring == nullptr) return address;
-        return ring->base | (address & ring->mask);
-    };
     while (outcome.tags < max_tags) {
         if (ring != nullptr && ch.tadr == ring->write) {   // the ring is empty: wait for SPR_FROM
             outcome.waiting = true;
@@ -123,15 +152,12 @@ DmaOutcome SendDmaBlocks(DmaChannelState& ch, const DmaBlockSink& word, std::uin
                 break;
             case 7: end = true; break;                                              // end
         }
-        if (ring != nullptr && data == after && (data - ring->base) + 16 * qwc > ring->mask + 1) {
-            // cnt data across the ring's end: up to it, then from its start.
-            const std::uint32_t first = (ring->mask + 1 - (data - ring->base)) / 16;
-            Send(data, first, outcome, word);
-            Send(ring->base, qwc - first, outcome, word);
-            ch.madr = wrap(data + 16 * qwc);
-        } else {
-            Send(data, qwc, outcome, word);
-            ch.madr = data == after ? wrap(data + 16 * qwc) : data + 16 * qwc;
+        const std::uint32_t sent = send(data, qwc);
+        ch.madr = data == after ? wrap(data + 16 * sent) : data + 16 * sent;
+        if (sent < qwc) {                               // the rest when SPR_FROM has written it
+            ch.qwc = qwc - sent;
+            outcome.waiting = true;
+            break;
         }
         if (end || (irq_ends && (tag >> 31) & 1)) {
             outcome.ended = true;

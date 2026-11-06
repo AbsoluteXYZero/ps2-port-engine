@@ -1314,7 +1314,113 @@ def _op_pmthi(m: Machine, ins) -> None:
     m.hi, m.hi1 = m.get(ins.rs), m.regs_hi[ins.rs]
 
 
+def _saturated_adds(width: int):
+    """Signed `width`-bit lanes added, saturating (paddsw, paddsh)."""
+    signed = _signed(width)
+    top = 1 << (width - 1)
+    mask = (1 << width) - 1
+
+    def run(m: Machine, ins) -> None:
+        a, b = _q_get(m, ins.rs), _q_get(m, ins.rt)
+        out = 0
+        for shift in range(0, 128, width):
+            total = signed((a >> shift) & mask) + signed((b >> shift) & mask)
+            total = max(-top, min(top - 1, total))
+            out |= (total & mask) << shift
+        _q_set(m, ins.rd, out)
+    return run
+
+
+def _op_ppacw(m: Machine, ins) -> None:
+    """The even words of rt, then of rs."""
+    a, b = _q_get(m, ins.rs), _q_get(m, ins.rt)
+    words = ((b & MASK32), (b >> 64) & MASK32, (a & MASK32), (a >> 64) & MASK32)
+    _q_set(m, ins.rd, sum(word << (32 * i) for i, word in enumerate(words)))
+
+
+def _op_pmflo(m: Machine, ins) -> None:
+    _q_set(m, ins.rd, m.lo | m.lo1 << 64)
+
+
+def _op_pmtlo(m: Machine, ins) -> None:
+    m.lo, m.lo1 = m.get(ins.rs), m.regs_hi[ins.rs]
+
+
+def _op_pmultw(m: Machine, ins) -> None:
+    """rs and rt's words 0 and 2 multiplied, signed: rd the 64-bit products, LO and HI
+    their halves sign-extended, both pipelines."""
+    a, b = _q_get(m, ins.rs), _q_get(m, ins.rt)
+    signed = _signed(32)
+    extend = lambda word: signed(word & MASK32) & MASK64
+    first = (signed(a & MASK32) * signed(b & MASK32)) & MASK64
+    second = (signed((a >> 64) & MASK32) * signed((b >> 64) & MASK32)) & MASK64
+    m.lo, m.hi = extend(first), extend(first >> 32)
+    m.lo1, m.hi1 = extend(second), extend(second >> 32)
+    _q_set(m, ins.rd, first | second << 64)
+
+
+def _op_pmaddh(m: Machine, ins) -> None:
+    """Eight signed halfword products added to LO and HI's words, in pmulth's order;
+    rd takes the sums of the even ones."""
+    a, b = _q_get(m, ins.rs), _q_get(m, ins.rt)
+    signed = _signed(16)
+    products = [signed((a >> (16 * i)) & 0xFFFF) * signed((b >> (16 * i)) & 0xFFFF)
+                for i in range(8)]
+    held = [m.lo & MASK32, m.lo >> 32, m.hi & MASK32, m.hi >> 32,
+            m.lo1 & MASK32, m.lo1 >> 32, m.hi1 & MASK32, m.hi1 >> 32]
+    sums = [(held[i] + products[i]) & MASK32 for i in range(8)]
+    m.lo = sums[0] | sums[1] << 32
+    m.hi = sums[2] | sums[3] << 32
+    m.lo1 = sums[4] | sums[5] << 32
+    m.hi1 = sums[6] | sums[7] << 32
+    _q_set(m, ins.rd, sum(sums[2 * i] << (32 * i) for i in range(4)))
+
+
+def _op_pmfhl(fmt: int):
+    """LO and HI's words brought together: lw even, uw odd, slw saturated to 32 bits
+    from each pair, lh low halfwords, sh saturated to 16 bits."""
+    def run(m: Machine, ins) -> None:
+        lows = [m.lo & MASK32, m.lo >> 32, m.lo1 & MASK32, m.lo1 >> 32]
+        highs = [m.hi & MASK32, m.hi >> 32, m.hi1 & MASK32, m.hi1 >> 32]
+        signed = _signed(32)
+        if fmt == 0:
+            words = (lows[0], highs[0], lows[2], highs[2])
+            out = sum(word << (32 * i) for i, word in enumerate(words))
+        elif fmt == 1:
+            words = (lows[1], highs[1], lows[3], highs[3])
+            out = sum(word << (32 * i) for i, word in enumerate(words))
+        elif fmt == 2:
+            out = 0
+            for i, pair in enumerate((0, 2)):
+                value = signed(highs[pair]) * (1 << 32) + lows[pair]
+                value = max(-0x80000000, min(0x7FFFFFFF, value))
+                out |= (value & MASK64) << (64 * i)
+        else:
+            halves = []
+            for lane in range(4):
+                for word in (lows[lane], highs[lane]):
+                    if fmt == 3:
+                        halves.append(word & 0xFFFF)
+                    else:
+                        halves.append(max(-0x8000, min(0x7FFF, signed(word))) & 0xFFFF)
+            out = sum(half << (16 * i) for i, half in enumerate(halves))
+        _q_set(m, ins.rd, out)
+    return run
+
+
 _HANDLERS = {
+    "paddsw": _saturated_adds(32),
+    "paddsh": _saturated_adds(16),
+    "ppacw": _op_ppacw,
+    "pmflo": _op_pmflo,
+    "pmtlo": _op_pmtlo,
+    "pmultw": _op_pmultw,
+    "pmaddh": _op_pmaddh,
+    "pmfhl.lw": _op_pmfhl(0),
+    "pmfhl.uw": _op_pmfhl(1),
+    "pmfhl.slw": _op_pmfhl(2),
+    "pmfhl.lh": _op_pmfhl(3),
+    "pmfhl.sh": _op_pmfhl(4),
     "pexew": _word_order((2, 1, 0, 3)),
     "prot3w": _word_order((1, 2, 0, 3)),
     "pexcw": _word_order((0, 2, 1, 3)),

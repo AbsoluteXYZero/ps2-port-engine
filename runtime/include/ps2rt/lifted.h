@@ -275,6 +275,110 @@ inline void SubtractSaturatedWords(u64& lo, u64& hi, u64 alo, u64 ahi, u64 blo, 
     hi = (u64)w2 | (u64)w3 << 32;
 }
 
+/* paddsw, paddsh: signed lanes added, saturating. */
+inline u32 AddSaturated(u32 a, u32 b) {
+    const s64 total = (s64)(s32)a + (s64)(s32)b;
+    if (total > 0x7FFFFFFFll) return 0x7FFFFFFFu;
+    if (total < -0x80000000ll) return 0x80000000u;
+    return (u32)total;
+}
+inline void AddSaturatedWords(u64& lo, u64& hi, u64 alo, u64 ahi, u64 blo, u64 bhi) {
+    const u32 w0 = AddSaturated((u32)alo, (u32)blo);
+    const u32 w1 = AddSaturated((u32)(alo >> 32), (u32)(blo >> 32));
+    const u32 w2 = AddSaturated((u32)ahi, (u32)bhi);
+    const u32 w3 = AddSaturated((u32)(ahi >> 32), (u32)(bhi >> 32));
+    lo = (u64)w0 | (u64)w1 << 32;
+    hi = (u64)w2 | (u64)w3 << 32;
+}
+inline u64 AddSaturatedHalves(u64 a, u64 b) {
+    u64 out = 0;
+    for (int shift = 0; shift < 64; shift += 16) {
+        int total = (int)(s16)(a >> shift) + (int)(s16)(b >> shift);
+        if (total > 0x7FFF) total = 0x7FFF;
+        if (total < -0x8000) total = -0x8000;
+        out |= (u64)(std::uint16_t)total << shift;
+    }
+    return out;
+}
+inline void AddSaturatedHalfwords(u64& lo, u64& hi, u64 alo, u64 ahi, u64 blo, u64 bhi) {
+    const u64 low = AddSaturatedHalves(alo, blo), high = AddSaturatedHalves(ahi, bhi);
+    lo = low;
+    hi = high;
+}
+
+/* pmultw: words 0 and 2 multiplied, signed; rd the products, LO and HI their
+   halves sign-extended, in both pipelines. */
+inline void MultiplyWords(u64& out_lo, u64& out_hi, u64& lo, u64& hi, u64& lo1, u64& hi1,
+                          u64 alo, u64 ahi, u64 blo, u64 bhi) {
+    const s64 first = (s64)(s32)alo * (s64)(s32)blo;
+    const s64 second = (s64)(s32)ahi * (s64)(s32)bhi;
+    lo = Sx32((u64)first);
+    hi = Sx32((u64)first >> 32);
+    lo1 = Sx32((u64)second);
+    hi1 = Sx32((u64)second >> 32);
+    out_lo = (u64)first;
+    out_hi = (u64)second;
+}
+
+/* pmaddh: eight signed halfword products added to LO and HI's words, in
+   pmulth's order; rd takes the sums of the even ones. */
+inline void MultiplyAddHalfwords(u64& out_lo, u64& out_hi, u64& lo, u64& hi, u64& lo1, u64& hi1,
+                                 u64 alo, u64 ahi, u64 blo, u64 bhi) {
+    const u64 a[2] = {alo, ahi}, b[2] = {blo, bhi};
+    u32 held[8] = {(u32)lo, (u32)(lo >> 32), (u32)hi, (u32)(hi >> 32),
+                   (u32)lo1, (u32)(lo1 >> 32), (u32)hi1, (u32)(hi1 >> 32)};
+    for (int i = 0; i < 8; ++i) {
+        const s32 x = (s16)(a[i / 4] >> ((i % 4) * 16)), y = (s16)(b[i / 4] >> ((i % 4) * 16));
+        held[i] += (u32)(x * y);
+    }
+    lo = (u64)held[0] | (u64)held[1] << 32;
+    hi = (u64)held[2] | (u64)held[3] << 32;
+    lo1 = (u64)held[4] | (u64)held[5] << 32;
+    hi1 = (u64)held[6] | (u64)held[7] << 32;
+    out_lo = (u64)held[0] | (u64)held[2] << 32;
+    out_hi = (u64)held[4] | (u64)held[6] << 32;
+}
+
+/* pmfhl: LO and HI's words brought together. fmt 0 lw even words, 1 uw odd
+   words, 2 slw each HI:LO pair saturated to 32 bits, 3 lh low halfwords, 4 sh
+   words saturated to 16 bits. */
+inline void MoveFromHiLo(u64& out_lo, u64& out_hi, u64 lo, u64 hi, u64 lo1, u64 hi1, int fmt) {
+    const u32 lows[4] = {(u32)lo, (u32)(lo >> 32), (u32)lo1, (u32)(lo1 >> 32)};
+    const u32 highs[4] = {(u32)hi, (u32)(hi >> 32), (u32)hi1, (u32)(hi1 >> 32)};
+    if (fmt == 0 || fmt == 1) {
+        out_lo = (u64)lows[2 * 0 + fmt] | (u64)highs[2 * 0 + fmt] << 32;
+        out_hi = (u64)lows[2 * 1 + fmt] | (u64)highs[2 * 1 + fmt] << 32;
+        return;
+    }
+    if (fmt == 2) {
+        u64 pair[2];
+        for (int i = 0; i < 2; ++i) {
+            const s64 value = (s64)((u64)highs[2 * i] << 32 | lows[2 * i]);
+            s64 kept = value;
+            if (value > 0x7FFFFFFFll) kept = 0x7FFFFFFFll;
+            if (value < -0x80000000ll) kept = -0x80000000ll;
+            pair[i] = (u64)kept;
+        }
+        out_lo = pair[0];
+        out_hi = pair[1];
+        return;
+    }
+    u64 halves[2] = {0, 0};
+    for (int lane = 0; lane < 4; ++lane) {
+        const u32 pair[2] = {lows[lane], highs[lane]};
+        for (int i = 0; i < 2; ++i) {
+            s32 value = (s32)pair[i];
+            if (fmt == 4) {
+                if (value > 0x7FFF) value = 0x7FFF;
+                if (value < -0x8000) value = -0x8000;
+            }
+            halves[lane / 2] |= (u64)(std::uint16_t)value << (32 * (lane % 2) + 16 * i);
+        }
+    }
+    out_lo = halves[0];
+    out_hi = halves[1];
+}
+
 /* pdivbw: four signed words by a signed halfword, LO the quotients and HI the
    remainders; by 0 and at the overflow, what the hardware leaves. */
 inline void DivideWordsByHalfword(u64& lo, u64& hi, u64& lo1, u64& hi1, u64 alo, u64 ahi, s16 divisor) {

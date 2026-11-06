@@ -778,6 +778,8 @@ int Run(const Options& options) {
         if (abort.reason == 2 && watchdog.fired)
             reason = "the time limit, in the loop";
         outcome = std::string("stopped: ") + reason + " at " + Hex(abort.address);
+        if (abort.reason == 5)
+            outcome += ", VU1 at " + Hex(Vu1().running_pc) + " of a run from " + Hex(Vu1().run_start);
         if (abort.reason == 2 && watchdog.fired && abort.address == 0)
             outcome = "stopped: the time limit, between threads (no thread was in a loop)";
         if (abort.reason == 2 && UntilFrameReached())

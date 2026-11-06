@@ -179,6 +179,9 @@ public:
     /* A FINISH register write, the drawing before it done (gs.cpp): the
        port sets CSR's FINISH and raises the GS interrupt (devices.cpp). */
     std::function<void()> on_finish;
+    /* A local-to-host transfer (TRXDIR 1): the next `bytes` of its rectangle,
+       packed as the source's pixel format is, 0 past its end. */
+    void ReadTransfer(u8* out, u32 bytes);
     /* A transfer into local memory that Touch announced is done: its last
        pixel written (the GPU bridge patches what it holds newer then). */
     std::function<void()> on_transfer_done;

@@ -1010,7 +1010,9 @@ void Vu::Interpret(VuRunState& state, u64 limit) {
     static std::vector<DecodedPair> caches[2];
     std::vector<DecodedPair>& decoded_ = caches[data_mask_ == 0x3FF ? 1 : 0];
     if (decoded_.size() != micro.size() / 8) decoded_.assign(micro.size() / 8, DecodedPair{});
+    run_start = pc;
     while (count < limit) {
+        running_pc = pc;
         u32 lower, upper;
         std::memcpy(&lower, micro.data() + pc, 4);
         std::memcpy(&upper, micro.data() + pc + 4, 4);

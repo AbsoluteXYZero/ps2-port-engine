@@ -430,6 +430,40 @@ void Gs::TransferBlock(const u8* data, u32 qwords) {
     }
 }
 
+void Gs::ReadTransfer(u8* out, u32 bytes) {
+    Finish();                                   // the draws before it land first
+    const u32 sbp = Bits(bitbltbuf_, 0, 14), sbw = Bits(bitbltbuf_, 16, 6), psm = Bits(bitbltbuf_, 24, 6);
+    const u32 sx = Bits(trxpos_, 0, 11), sy = Bits(trxpos_, 16, 11);
+    const u32 w = Bits(trxreg_, 0, 12), h = Bits(trxreg_, 32, 12);
+    std::memset(out, 0, bytes);
+    if (!w || !h || trxdir_ != 1) return;
+    u32 at = 0;
+    bool high_nibble = false;
+    while (at < bytes && trx_y_ < h) {
+        const u32 x = (sx + trx_x_) % 2048, y = (sy + trx_y_) % 2048;
+        const u32 pixel = memory.Read(sbp, sbw, x, y, psm);
+        u32 size = 0;
+        switch (psm) {
+            case PSMCT32: case PSMZ32: size = 4; break;
+            case PSMCT24: case PSMZ24: size = 3; break;
+            case PSMCT16: case PSMCT16S: case PSMZ16: case PSMZ16S: size = 2; break;
+            case PSMT8: case PSMT8H: size = 1; break;
+            default: break;                     // 4 bits: two pixels a byte
+        }
+        if (size) {
+            for (u32 i = 0; i < size && at < bytes; ++i) out[at++] = u8(pixel >> (8 * i));
+        } else {
+            out[at] |= u8((pixel & 15) << (high_nibble ? 4 : 0));
+            if (high_nibble) ++at;
+            high_nibble = !high_nibble;
+        }
+        if (++trx_x_ == w) {
+            trx_x_ = 0;
+            ++trx_y_;
+        }
+    }
+}
+
 void Gs::LocalToLocal() {
     Finish();
     Timed timed(Section::GsUpload);
