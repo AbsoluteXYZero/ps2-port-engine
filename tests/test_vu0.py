@@ -93,10 +93,56 @@ class TestArithmetic(unittest.TestCase):
         self.assertEqual(vu0.vu_binary("mini", 0x80000412, 0), 0x80000412)
 
 
+class TestFlags(unittest.TestCase):
+    def machine(self):
+        m = Machine(BASE, struct.pack("<I", 0), 0x02000000 - BASE)
+        m.vf[1] = [f(2.0), f(-1.0), 0, f(0.5)]
+        m.vf[2] = [f(-2.0), f(1.0), f(4.0), f(-3.0)]
+        return m
+
+    def test_mac_has_zero_and_sign_of_the_lanes_written(self):
+        m = self.machine()
+        # vadd.xyzw vf3, vf1, vf2: 0, 0, 4, -2.5
+        vu0.execute(m, special1(0x28, 3, 1, 2), "vadd.xyzw")
+        self.assertEqual(m.vc[vu0.REG_MAC], 0x0C | 0x10)
+        # vadd.xy: only those lanes count
+        vu0.execute(m, special1(0x28, 3, 1, 2, dest=0b1100), "vadd.xy")
+        self.assertEqual(m.vc[vu0.REG_MAC], 0x0C)
+
+    def test_status_keeps_its_sticky_bits_and_ctc2_writes_only_those(self):
+        m = self.machine()
+        vu0.execute(m, special1(0x28, 3, 1, 2), "vadd.xyzw")
+        self.assertEqual(m.vc[vu0.REG_STATUS], 0xC3)
+        vu0.execute(m, special1(0x28, 3, 1, 1, dest=0b1000), "vadd.x")      # 4: neither
+        self.assertEqual(m.vc[vu0.REG_STATUS], 0xC0)
+        vu0.move_to(m, 0, "ctc2", 0, 0)                                     # (vi0: nothing)
+        m.vc[vu0.REG_STATUS] |= 3
+        word = COP2 | (6 << 21) | (vu0.REG_STATUS << 11)
+        vu0.move_to(m, word, "ctc2", 0, 0)
+        self.assertEqual(m.vc[vu0.REG_STATUS], 0x03)
+
+    def test_vmax_leaves_mac_alone(self):
+        m = self.machine()
+        vu0.execute(m, special1(0x28, 3, 1, 2), "vadd.xyzw")
+        before = m.vc[vu0.REG_MAC]
+        vu0.execute(m, special1(0x2B, 3, 1, 2), "vmax.xyzw")
+        self.assertEqual(m.vc[vu0.REG_MAC], before)
+
+    def test_vclipw_shifts_in_six_bits_for_each_judgment(self):
+        m = self.machine()
+        m.vf[1] = [f(2.0), f(-2.0), f(0.5), 0]
+        m.vf[2] = [0, 0, 0, f(-1.0)]                    # |w| is 1
+        word = special2(0x1F, 1, 2, dest=0b1110)
+        vu0.execute(m, word, "vclipw.xyz")
+        self.assertEqual(m.vc[vu0.REG_CLIP], 0b001001)  # +x, -y
+        vu0.execute(m, word, "vclipw.xyz")
+        self.assertEqual(m.vc[vu0.REG_CLIP], 0b001001001001)
+
+
 class TestRefusals(unittest.TestCase):
-    def test_reading_the_mac_flags_is_refused(self):
-        with self.assertRaises(UnsupportedInstruction):
-            run([cfc2(2, vu0.REG_MAC), JR_RA, 0])
+    def test_the_flags_start_clear(self):
+        m = run([cfc2(2, vu0.REG_MAC), JR_RA, 0])
+        self.assertEqual(m.get32(2), 0)
 
     def test_reading_vi_registers_is_fine(self):
         run([cfc2(2, 5), JR_RA, 0])

@@ -45,7 +45,7 @@ REG_STATUS, REG_MAC, REG_CLIP, REG_R, REG_I, REG_Q = 16, 17, 18, 20, 21, 22
 # (vcallms is refused) and transfers to VU1 complete when they start, so both are
 # always idle: it reads 0. Code that waits for VU1 polls it, so it is modelled.
 REG_VPU_STAT = 29
-UNREADABLE = {REG_STATUS, REG_MAC, REG_CLIP, 26}
+UNREADABLE = {26}
 
 
 # The operations execute() implements (mnemonics without their mask suffix).
@@ -185,6 +185,25 @@ def _split(base: str):
     return None, False, ""
 
 
+def _flags(m, out, lanes) -> None:
+    """MAC's zero and sign for the lanes written, bit 3 x to bit 0 w, and Status's
+    with their sticky bits. Overflow and underflow are not modelled: they read 0."""
+    mac = 0
+    for lane in lanes:
+        bit = 3 - lane
+        if not out[lane] & 0x7F800000:
+            mac |= 1 << bit
+        if out[lane] >> 31:
+            mac |= 0x10 << bit
+    m.vc[REG_MAC] = mac
+    status = m.vc[REG_STATUS] & 0xFC0
+    if mac & 0x0F:
+        status |= 0x41
+    if mac & 0xF0:
+        status |= 0x82
+    m.vc[REG_STATUS] = status
+
+
 def execute(m, word: int, mnemonic: str) -> None:
     """Run one COP2 operation on machine `m` (its vf, vc and vacc state)."""
     base = mnemonic.split(".")[0]
@@ -211,6 +230,8 @@ def execute(m, word: int, mnemonic: str) -> None:
             raise Refused(base)
         a = vf[fs]
         out = [_binary(op, a[lane], b[lane], m.vacc[lane]) for lane in range(4)]
+        if op not in ("max", "mini"):
+            _flags(m, out, lanes)
         if to_acc:
             for lane in lanes:
                 m.vacc[lane] = out[lane]
@@ -222,6 +243,7 @@ def execute(m, word: int, mnemonic: str) -> None:
         a, b = vf[fs], vf[ft]
         out = [result(value(a[1]) * value(b[2])), result(value(a[2]) * value(b[0])),
                result(value(a[0]) * value(b[1])), m.vacc[3]]
+        _flags(m, out, [lane for lane in lanes if lane < 3])
         for lane in lanes:
             if lane < 3:
                 m.vacc[lane] = out[lane]
@@ -230,6 +252,7 @@ def execute(m, word: int, mnemonic: str) -> None:
         a, b, acc = vf[fs], vf[ft], m.vacc
         out = [_binary("msub", a[1], b[2], acc[0]), _binary("msub", a[2], b[0], acc[1]),
                _binary("msub", a[0], b[1], acc[2]), 0]
+        _flags(m, out, [lane for lane in lanes if lane < 3])
         if fd != 0:
             for lane in lanes:
                 if lane < 3:
@@ -251,8 +274,19 @@ def execute(m, word: int, mnemonic: str) -> None:
     if base.startswith("vftoi"):
         write(ft, [vu_ftoi(x, int(base[5:])) for x in vf[fs]])
         return
-    if base in ("vnop", "vwaitq", "vclipw"):
-        return          # vclipw sets only the clip flag, which is not modelled
+    if base in ("vnop", "vwaitq"):
+        return
+    if base == "vclipw":
+        w = abs(value(vf[ft][3]))
+        judged = 0
+        for lane in range(3):
+            number = value(vf[fs][lane])
+            if number > w:
+                judged |= 1 << (2 * lane)
+            if number < -w:
+                judged |= 2 << (2 * lane)
+        vc[REG_CLIP] = ((vc[REG_CLIP] << 6) | judged) & 0xFFFFFF
+        return
     fsf, ftf = (word >> 21) & 3, (word >> 23) & 3
     if base == "vdiv":
         vc[REG_Q] = vu_div(vf[fs][fsf], vf[ft][ftf])
@@ -328,6 +362,8 @@ def move_to(m, word: int, mnemonic: str, rt_value: int, rt_high: int) -> None:
     if index < 16:
         if index:
             m.vc[index] = rt_value & 0xFFFF
+    elif index == REG_STATUS:           # only its sticky bits can be written
+        m.vc[REG_STATUS] = (m.vc[REG_STATUS] & 0x3F) | (rt_value & 0xFC0)
     elif index == REG_R:
         m.vc[REG_R] = ONE | (rt_value & 0x7FFFFF)
     else:

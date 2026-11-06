@@ -236,6 +236,20 @@ def programs():
         cop2 | (2 << 21) | (V1 << 16) | (2 << 11),                   # cfc2 $v1, vi2
         JR_RA, cop2 | (1 << 21) | (T2 << 16) | (9 << 11),            # qmfc2 $t2, vf9
     ])
+    cfc2 = lambda rt, reg: cop2 | (2 << 21) | (rt << 16) | (reg << 11)
+    ctc2 = lambda rt, reg: cop2 | (6 << 21) | (rt << 16) | (reg << 11)
+    add("vu0_flags", [
+        r_type(0x09, A1, A0, T0, 0x0E, op=0x1C), cop2 | (5 << 21) | (T0 << 16) | (1 << 11),
+        r_type(0x09, A3, A2, T1, 0x0E, op=0x1C), cop2 | (5 << 21) | (T1 << 16) | (2 << 11),
+        s2(0x1F, 1, 2, dest=0b1110), s2(0x1F, 2, 1, dest=0b1110),    # vclipw twice
+        s1(0x2C, 3, 1, 1, dest=0b1101),                              # vsub.xyw vf3, vf1, vf1
+        cfc2(V0, 17), cfc2(V1, 16), cfc2(T0, 18),                    # MAC, Status, Clip
+        ctc2(A0, 16), cfc2(T1, 16),                                  # Status: its sticky bits
+        s2(0x2E, 1, 2), cfc2(T2, 17),                                # vopmula
+        s1(0x2B, 4, 1, 2), cfc2(T3, 17),                             # vmax leaves MAC
+        s1(0x28, 0, 1, 2), cfc2(T4, 17),                             # vadd into vf0 sets it
+        JR_RA, NOP,
+    ])
     return out
 
 
@@ -347,6 +361,9 @@ class TestLift(unittest.TestCase):
 
     def test_vu0_macro_mode(self):
         self.check("vu0")
+
+    def test_vu0_flags(self):
+        self.check("vu0_flags")
 
     def test_break_abandons_the_run(self):
         start, _body = self.programs["trap"]

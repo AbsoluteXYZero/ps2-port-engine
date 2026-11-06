@@ -227,6 +227,11 @@ void Cop2Slow(Context& c, u32 word) {
     const u32 index = funct < 0x3C ? 0 : (word & 3) | ((word >> 4) & 0x7C);
     FmacOp fmac;
     if (DecodeFmac(word, &fmac)) {
+        if (fmac.op != kMax_ && fmac.op != kMini) {
+            u32 out[4];
+            FmacResult(c, fmac, out);
+            MacroFlags(c, out, fmac.dest);
+        }
         RunFmac(c, fmac);
         return;
     }
@@ -237,6 +242,8 @@ void Cop2Slow(Context& c, u32 word) {
         const u32 out[3] = {Binary(kMsub, a[1], bb[2], c.vacc[0]),
                             Binary(kMsub, a[2], bb[0], c.vacc[1]),
                             Binary(kMsub, a[0], bb[1], c.vacc[2])};
+        const u32 lanes[4] = {out[0], out[1], out[2], 0};
+        MacroFlags(c, lanes, dest & 0xEu);
         if (fd != 0)
             for (int lane = 0; lane < 3; ++lane)
                 if (lane_on[lane]) c.vf[fd][lane] = out[lane];
@@ -261,6 +268,8 @@ void Cop2Slow(Context& c, u32 word) {
             const u32 out[3] = {Result(Value(a[1]) * Value(bb[2])),
                                 Result(Value(a[2]) * Value(bb[0])),
                                 Result(Value(a[0]) * Value(bb[1]))};
+            const u32 lanes[4] = {out[0], out[1], out[2], 0};
+            MacroFlags(c, lanes, dest & 0xEu);
             for (int lane = 0; lane < 3; ++lane)
                 if (lane_on[lane]) c.vacc[lane] = out[lane];
             return;
@@ -289,8 +298,19 @@ void Cop2Slow(Context& c, u32 word) {
             write(ft, v);
             return;
         }
-        case 0x2F: case 0x3B: case 0x1F:                   /* vnop, vwaitq, vclipw */
+        case 0x2F: case 0x3B:                              /* vnop, vwaitq */
             return;
+        case 0x1F: {                                       /* vclipw */
+            const double w = std::fabs(Value(c.vf[ft][3]));
+            u32 judged = 0;
+            for (int lane = 0; lane < 3; ++lane) {
+                const double value = Value(a[lane]);
+                if (value > w) judged |= 1u << (2 * lane);
+                if (value < -w) judged |= 2u << (2 * lane);
+            }
+            c.vc[18] = ((c.vc[18] << 6) | judged) & 0xFFFFFFu;
+            return;
+        }
         case 0x38: {                                       /* vdiv */
             const u32 num = c.vf[fs][fsf], den = c.vf[ft][ftf];
             c.vc[kRegQ] = Value(den) == 0.0 ? ((num ^ den) & kSign) | kMax
@@ -351,6 +371,8 @@ void Cop2Move(Context& c, u32 word, u32 rt) {
         case 0x06:                                         /* ctc2 */
             if (index < 16) {
                 if (index) c.vc[index] = (u32)c.r[rt] & 0xFFFF;
+            } else if (index == 16) {                      /* Status: its sticky bits */
+                c.vc[16] = (c.vc[16] & 0x3Fu) | ((u32)c.r[rt] & 0xFC0u);
             } else if (index == (u32)kRegR) {
                 c.vc[kRegR] = kOne | ((u32)c.r[rt] & 0x7FFFFF);
             } else {

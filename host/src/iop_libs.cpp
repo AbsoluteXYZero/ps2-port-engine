@@ -1081,6 +1081,13 @@ Outcome RegisterLibraryEntries(Vm& vm, Context& c) {
     Note("iop exports " + name, "IOP: a module exports the library " + name);
     return Ret(c, 0);
 }
+// ReleaseLibraryEntries(table): a module that stops withdraws its library.
+Outcome ReleaseLibraryEntries(Vm& vm, Context& c) {
+    const u32 table = Arg(vm, c, 0);
+    const auto found = vm.exports.find(vm.String(table + 12, 8));
+    if (found != vm.exports.end() && found->second == table) vm.exports.erase(found);
+    return Ret(c, 0);
+}
 Outcome CheckInit(Vm&, Context& c) { return Ret(c, 1); }
 Outcome GetSreg(Vm&, Context& c) { return Ret(c, 0); }
 
@@ -1373,7 +1380,7 @@ const Map& Table() {
         {{"cdvdman", 28}, CdStatus}, {{"cdvdman", 39}, CdSucceed}, {{"cdvdman", 75}, CdSucceed},
         {{"cdvdman", 56}, CdStInit}, {{"cdvdman", 57}, CdStRead}, {{"cdvdman", 58}, CdStSeek},
         {{"cdvdman", 59}, CdStStart}, {{"cdvdman", 61}, CdSucceed}, {{"cdvdman", 12}, CdGetDiskType}, {{"cdvdman", 13}, CdDiskReady},
-        {{"loadcore", 5}, FlushDcache}, {{"loadcore", 6}, RegisterLibraryEntries},
+        {{"loadcore", 5}, FlushDcache}, {{"loadcore", 6}, RegisterLibraryEntries}, {{"loadcore", 7}, ReleaseLibraryEntries},
         // AllocLoadMemory(type, size, address): memory for modules to load into,
         // from the same heap and with the same arguments as AllocSysMemory.
         {{"modload", 28}, AllocSysMemory},

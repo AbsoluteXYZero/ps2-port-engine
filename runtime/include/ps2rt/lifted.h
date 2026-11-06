@@ -259,6 +259,25 @@ constexpr PS2RT_VU_INLINE FmacForm FmacFormOf(u32 word) {
     return funct < 0x3C ? Special1Form(funct) : AccumulatorFormOf((word & 3) | ((word >> 4) & 0x7C));
 }
 
+/* Macro mode's flags after an FMAC: MAC's zero (bits 0-3) and sign (bits 4-7)
+   for the lanes dest names, bit 3 x to bit 0 w, and Status's zero and sign
+   with their sticky bits. Overflow and underflow are not modelled: they read
+   0 (the games ported so far test only zero and sign). vu0.py mirrors this. */
+inline void MacroFlags(Context& c, const u32 out[4], u32 dest) {
+    u32 mac = 0;
+    for (int lane = 0; lane < 4; ++lane) {
+        if (!(dest & (8u >> lane))) continue;
+        const u32 bit = 3 - u32(lane);
+        if (!(out[lane] & 0x7F800000u)) mac |= 1u << bit;
+        if (out[lane] >> 31) mac |= 0x10u << bit;
+    }
+    c.vc[17] = mac;
+    u32 status = c.vc[16] & 0xFC0u;
+    if (mac & 0x0Fu) status |= 0x41u;
+    if (mac & 0xF0u) status |= 0x82u;
+    c.vc[16] = status;
+}
+
 #if PS2RT_VU_SSE
 /* An FMAC as Cop2Slow runs it (RunFmac's Lanes: LanesSse<Op>, every lane
    read before any is written; dest's lanes stored), in the same rounding. */
@@ -287,6 +306,7 @@ inline void MacroFmac(Context& c, u32 word, FmacForm f) {
     }
     u32 out[4];
     _mm_storeu_si128(reinterpret_cast<__m128i*>(out), r);
+    if (f.op != kMax_ && f.op != kMini) MacroFlags(c, out, dest);
     u32* to = f.to_acc ? c.vacc : fd ? c.vf[fd] : nullptr;
     if (to)
         for (int lane = 0; lane < 4; ++lane)
