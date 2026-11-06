@@ -337,6 +337,7 @@ Vu::u32* Vu::Quad(u32 address) {
 
 void Vu::Kick(u32 address) {
     ++kicks_;
+    address &= data_mask_;              // XGKICK's register holds more bits than memory has
     for (int packets = 0; packets < 4096; ++packets) {
         const u32* tag = Quad(address);
         const u64 low = u64(tag[0]) | u64(tag[1]) << 32, high = u64(tag[2]) | u64(tag[3]) << 32;
