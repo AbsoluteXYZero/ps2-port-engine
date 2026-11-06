@@ -157,7 +157,7 @@ void StoreRight(u32 address, u64 value, u32 size);
    an arithmetic COP2 instruction, and the moves between it and the core.
    Cop2 (below, inline) runs the FMAC operations itself; Cop2Slow every one,
    decoded as it runs. */
-void Cop2Slow(Context& c, u32 word);
+void Cop2Slow(Context& c, u32 word, bool flags = true);
 /* PS2RT_EE_ROUND_NEAREST: macro mode left rounding to nearest (vu0.cpp). */
 extern const bool kMacroNearest;
 /* COP2's FMAC operations (ADD, SUB, MUL, MADD, MSUB, MAX, MINI, with their
@@ -284,7 +284,7 @@ inline void MacroFlags(Context& c, const u32 out[4], u32 dest) {
 template <int Op>
 inline __m128i MacroLanes(__m128i a, __m128i b, __m128i acc) { return LanesSse<Op>(a, b, acc); }
 
-inline void MacroFmac(Context& c, u32 word, FmacForm f) {
+inline void MacroFmac(Context& c, u32 word, FmacForm f, bool flags) {
     const u32 fd = (word >> 6) & 0x1F, fs = (word >> 11) & 0x1F, ft = (word >> 16) & 0x1F;
     const u32 dest = (word >> 21) & 0xF;
     const unsigned saved = _mm_getcsr();
@@ -306,7 +306,7 @@ inline void MacroFmac(Context& c, u32 word, FmacForm f) {
     }
     u32 out[4];
     _mm_storeu_si128(reinterpret_cast<__m128i*>(out), r);
-    if (f.op != kMax_ && f.op != kMini) MacroFlags(c, out, dest);
+    if (flags && f.op != kMax_ && f.op != kMini) MacroFlags(c, out, dest);
     u32* to = f.to_acc ? c.vacc : fd ? c.vf[fd] : nullptr;
     if (to)
         for (int lane = 0; lane < 4; ++lane)
@@ -323,11 +323,24 @@ PS2RT_VU_INLINE void Cop2(Context& c, u32 word) {
 #if PS2RT_VU_SSE
     const FmacForm f = FmacFormOf(word);
     if (f.valid) {
-        MacroFmac(c, word, f);
+        MacroFmac(c, word, f, true);
         return;
     }
 #endif
-    Cop2Slow(c, word);
+    Cop2Slow(c, word, true);
+}
+
+/* The same arithmetic for the VU interpreter, which keeps its own flags with
+   their pipeline timing: macro mode's stay out of its registers. */
+PS2RT_VU_INLINE void VuCop2(Context& c, u32 word) {
+#if PS2RT_VU_SSE
+    const FmacForm f = FmacFormOf(word);
+    if (f.valid) {
+        MacroFmac(c, word, f, false);
+        return;
+    }
+#endif
+    Cop2Slow(c, word, false);
 }
 
 }  // namespace lifted

@@ -212,7 +212,7 @@ struct MacroRounding {
     ~MacroRounding() { if (!kMacroNearest) _mm_setcsr(saved); }
 };
 
-void Cop2Slow(Context& c, u32 word) {
+void Cop2Slow(Context& c, u32 word, bool flags) {
     MacroRounding rounding;
     const u32 fd = (word >> 6) & 0x1F, fs = (word >> 11) & 0x1F, ft = (word >> 16) & 0x1F;
     const u32 dest = (word >> 21) & 0xF;
@@ -227,7 +227,7 @@ void Cop2Slow(Context& c, u32 word) {
     const u32 index = funct < 0x3C ? 0 : (word & 3) | ((word >> 4) & 0x7C);
     FmacOp fmac;
     if (DecodeFmac(word, &fmac)) {
-        if (fmac.op != kMax_ && fmac.op != kMini) {
+        if (flags && fmac.op != kMax_ && fmac.op != kMini) {
             u32 out[4];
             FmacResult(c, fmac, out);
             MacroFlags(c, out, fmac.dest);
@@ -243,7 +243,7 @@ void Cop2Slow(Context& c, u32 word) {
                             Binary(kMsub, a[2], bb[0], c.vacc[1]),
                             Binary(kMsub, a[0], bb[1], c.vacc[2])};
         const u32 lanes[4] = {out[0], out[1], out[2], 0};
-        MacroFlags(c, lanes, dest & 0xEu);
+        if (flags) MacroFlags(c, lanes, dest & 0xEu);
         if (fd != 0)
             for (int lane = 0; lane < 3; ++lane)
                 if (lane_on[lane]) c.vf[fd][lane] = out[lane];
@@ -269,7 +269,7 @@ void Cop2Slow(Context& c, u32 word) {
                                 Result(Value(a[2]) * Value(bb[0])),
                                 Result(Value(a[0]) * Value(bb[1]))};
             const u32 lanes[4] = {out[0], out[1], out[2], 0};
-            MacroFlags(c, lanes, dest & 0xEu);
+            if (flags) MacroFlags(c, lanes, dest & 0xEu);
             for (int lane = 0; lane < 3; ++lane)
                 if (lane_on[lane]) c.vacc[lane] = out[lane];
             return;
@@ -301,6 +301,7 @@ void Cop2Slow(Context& c, u32 word) {
         case 0x2F: case 0x3B:                              /* vnop, vwaitq */
             return;
         case 0x1F: {                                       /* vclipw */
+            if (!flags) return;
             const double w = std::fabs(Value(c.vf[ft][3]));
             u32 judged = 0;
             for (int lane = 0; lane < 3; ++lane) {
