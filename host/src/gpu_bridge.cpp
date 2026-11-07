@@ -2043,6 +2043,32 @@ void Rescale(Bridge& b, u32 scale) {
     std::fprintf(stderr, "[gpu] internal resolution: %ux\n", unsigned(scale));
 }
 
+/* The picture at page `fbp` shown from inside a colour target that starts
+   above it, with the same width and format: false if no target holds it on
+   whole rows, or the display cannot show a picture from a row. */
+bool PresentFromInside(ps2gpu::Display& display, u32 fbp, u32 fbw, u32 psm, u64 due_ns) {
+    u32 page_rows = 0;
+    if (psm == gs::PSMCT32 || psm == gs::PSMCT24) page_rows = 32;
+    if (psm == gs::PSMCT16 || psm == gs::PSMCT16S) page_rows = 64;
+    if (!page_rows || !fbw) return false;
+    const u32 lines = std::min(gs::TheGs().ShownLines(), 448u);
+    for (const auto& [key, o] : g_bridge->owned) {
+        if (o.depth || o.stale || o.fbw != fbw || o.psm != psm || o.fbp >= fbp) continue;
+        const u32 pages_down = fbp - o.fbp;
+        if (pages_down % fbw != 0) continue;
+        const u32 top = pages_down / fbw * page_rows;
+        if (top + lines > o.height) continue;
+        std::uint64_t image = 0;
+        int layout = 0;
+        u32 w = 0, h = 0;
+        if (!g_bridge->renderer->DisplayTarget(o.fbp, o.fbw, o.psm, &image, &layout, &w, &h)) continue;
+        const u32 k = g_bridge->renderer->Scale();
+        if ((top + lines) * k > h) continue;
+        return display.PresentImageRowsAt(image, layout, top * k, std::min(w, 640u * k), lines * k, due_ns);
+    }
+    return false;
+}
+
 void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
     u32 fbp = 0, fbw = 0, psm = 0;
     if (g_bridge && gs::TheGs().Displayed(&fbp, &fbw, &psm)) {
@@ -2060,6 +2086,12 @@ void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
             else display.PresentImage(image, layout, std::min(w, 640u * k), std::min(h, lines * k));
             return;
         }
+        // No target starts at the page shown, but one may hold it lower down:
+        // a game that draws two half-height frames into one target and shows
+        // each in turn (Dirge of Cerberus's field mode: 640x448, shown from
+        // line 0 and line 224). Shown from that row on the GPU; without this
+        // every other picture came back to the CPU, late and drawn another way.
+        if (due_ns && PresentFromInside(display, fbp, fbw, psm, due_ns)) return;
     }
     std::vector<u32> pixels;
     u32 w = 0, h = 0;

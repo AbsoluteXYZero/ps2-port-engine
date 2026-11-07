@@ -56,6 +56,8 @@ public:
     bool PresentImage(std::uint64_t image, int layout, std::uint32_t width, std::uint32_t height) override;
     bool PresentImageAt(std::uint64_t image, int layout, std::uint32_t width, std::uint32_t height,
                         std::uint64_t due_ns) override;
+    bool PresentImageRowsAt(std::uint64_t image, int layout, std::uint32_t top, std::uint32_t width,
+                            std::uint32_t height, std::uint64_t due_ns) override;
     bool Pump() override;
     void SetFullscreen(bool on) override;
     bool Fullscreen() const override;
@@ -1347,6 +1349,11 @@ void VulkanDisplay::DestroyPaced() {
 
 bool VulkanDisplay::PresentImageAt(std::uint64_t image, int layout, std::uint32_t width, std::uint32_t height,
                                    std::uint64_t due_ns) {
+    return PresentImageRowsAt(image, layout, 0, width, height, due_ns);
+}
+
+bool VulkanDisplay::PresentImageRowsAt(std::uint64_t image, int layout, std::uint32_t top, std::uint32_t width,
+                                       std::uint32_t height, std::uint64_t due_ns) {
     if (!width || !height || !image) return !closed_;
     if (closed_) return false;
     if (!EnsurePaced(width, height)) return false;
@@ -1384,8 +1391,10 @@ bool VulkanDisplay::PresentImageAt(std::uint64_t image, int layout, std::uint32_
     VkImageBlit region{};
     region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.dstSubresource = region.srcSubresource;
-    region.srcOffsets[1] = {std::int32_t(width), std::int32_t(height), 1};
-    region.dstOffsets[1] = region.srcOffsets[1];
+    // From row `top` of the target, to the top of the picture.
+    region.srcOffsets[0] = {0, std::int32_t(top), 0};
+    region.srcOffsets[1] = {std::int32_t(width), std::int32_t(top + height), 1};
+    region.dstOffsets[1] = {std::int32_t(width), std::int32_t(height), 1};
     vkCmdBlitImage(p.copy, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    1, &region, VK_FILTER_NEAREST);
     Barrier(p.copy, p.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,

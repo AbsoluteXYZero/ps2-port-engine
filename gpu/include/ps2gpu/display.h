@@ -50,6 +50,16 @@ public:
         return PresentImage(image, layout, width, height);
     }
 
+    /* PresentImageAt for the width x height rows from row `top` down: a
+       picture shown from the middle of a target (a game that draws two
+       half-height frames into one target and shows each in turn). False when
+       a display cannot, for any `top` but 0. */
+    virtual bool PresentImageRowsAt(std::uint64_t image, int layout, std::uint32_t top, std::uint32_t width,
+                                    std::uint32_t height, std::uint64_t due_ns) {
+        if (top != 0) return false;
+        return PresentImageAt(image, layout, width, height, due_ns);
+    }
+
     /* Handles the window's events; false once it has been closed. Alt+Enter
        toggles fullscreen. */
     virtual bool Pump() = 0;
