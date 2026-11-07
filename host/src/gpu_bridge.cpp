@@ -2043,6 +2043,30 @@ void Rescale(Bridge& b, u32 scale) {
     std::fprintf(stderr, "[gpu] internal resolution: %ux\n", unsigned(scale));
 }
 
+/* Field mode, two fields in one target (Dirge of Cerberus: 640x448, a
+   224-line field in each half, shown in turn). The game draws one field
+   half a line off the other, as an interlaced television shows them; shown
+   at the same place on a progressive screen the picture moved a line up
+   and down every frame (measured on the opening movie, in the pictures the
+   window was given: consecutive ones 0.44 to 0.50 of a field line apart,
+   alternating). Moving one field half a line down cut that only to about
+   0.27 (tried and dropped). Each picture shown is the two fields blended,
+   as PCSX2's Blend deinterlacer does: still, a little soft in motion.
+   PS2HOST_FIELD_BLEND=0 shows each field as it is.
+   Returns the row (at the internal resolution) where the other field
+   starts, for PresentImageRowsAt; -1 for no blend. */
+int FieldBlendRow(u32 target_height, u32 lines, u32 top, u32 k) {
+    static const bool off = [] {
+        const char* value = std::getenv("PS2HOST_FIELD_BLEND");
+        return value && std::strcmp(value, "0") == 0;
+    }();
+    if (off) return -1;
+    if (!gs::TheGs().FieldMode() || target_height < 2 * lines) return -1;
+    if (top != 0 && top != lines) return -1;
+    const u32 other = top == 0 ? lines : 0;
+    return int(other * k);
+}
+
 /* The picture at page `fbp` shown from inside a colour target that starts
    above it, with the same width and format: false if no target holds it on
    whole rows, or the display cannot show a picture from a row. */
@@ -2064,7 +2088,8 @@ bool PresentFromInside(ps2gpu::Display& display, u32 fbp, u32 fbw, u32 psm, u64 
         if (!g_bridge->renderer->DisplayTarget(o.fbp, o.fbw, o.psm, &image, &layout, &w, &h)) continue;
         const u32 k = g_bridge->renderer->Scale();
         if ((top + lines) * k > h) continue;
-        return display.PresentImageRowsAt(image, layout, top * k, std::min(w, 640u * k), lines * k, due_ns);
+        const int blend_row = FieldBlendRow(o.height, lines, top, k);
+        return display.PresentImageRowsAt(image, layout, top * k, std::min(w, 640u * k), lines * k, due_ns, blend_row);
     }
     return false;
 }
@@ -2082,6 +2107,11 @@ void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
             // internal resolution.
             const u32 k = g_bridge->renderer->Scale();
             const u32 lines = std::min(gs::TheGs().ShownLines(), 448u);    // 224 in field mode
+            // The upper field of two, blended with the lower (FieldBlendRow).
+            const int blend_row = FieldBlendRow(found->second.height, lines, 0, k);
+            if (due_ns && blend_row >= 0 && (lines * 2) * k <= h &&
+                display.PresentImageRowsAt(image, layout, 0, std::min(w, 640u * k), lines * k, due_ns, blend_row))
+                return;
             if (due_ns) display.PresentImageAt(image, layout, std::min(w, 640u * k), std::min(h, lines * k), due_ns);
             else display.PresentImage(image, layout, std::min(w, 640u * k), std::min(h, lines * k));
             return;
