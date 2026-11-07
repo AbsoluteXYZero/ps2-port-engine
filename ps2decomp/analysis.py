@@ -32,6 +32,7 @@ import collections
 import dataclasses
 import struct
 
+from . import datamap
 from .r5900 import DISASM, Flags, GPR
 
 # Confidence levels attached to each discovered function.
@@ -101,6 +102,14 @@ class ImageAnalyzer:
         if not self.contains(addr) or (addr - self.base) % 4:
             return 0
         return self.words[(addr - self.base) // 4]
+
+    def table_word(self, addr: int) -> int:
+        """word_at, or, outside the code, the word in the executable's data
+        sections (datamap): where GCC puts a switch's jump table."""
+        if self.contains(addr):
+            return self.word_at(addr)
+        value = datamap.word(addr) if addr % 4 == 0 else None
+        return value if value is not None else 0
 
     def _index(self, addr: int) -> int:
         return addr - self.base
@@ -291,7 +300,7 @@ class ImageAnalyzer:
             return None
         targets = []
         for i in range(bound):
-            target = self.word_at(table + 4 * i)
+            target = self.table_word(table + 4 * i)
             if not self.contains(target) or target % 4:
                 return None             # not a table of code addresses after all
             targets.append(target)

@@ -174,7 +174,14 @@ class ElfFile:
     @classmethod
     def load(cls, path) -> "ElfFile":
         with open(path, "rb") as handle:
-            return cls(handle.read())
+            elf = cls(handle.read())
+        if elf.e_type == ET_EXEC:
+            # Its data sections, for switch tables outside the code (datamap).
+            from . import datamap
+            for s in elf.sections:
+                if s.is_alloc and not s.is_exec and s.addr and s.size and s.occupies_file:
+                    datamap.add(s.addr, elf.section_data(s))
+        return elf
 
     # -- header ----------------------------------------------------------
 
