@@ -705,6 +705,7 @@ u32 IntcStat() { return g_intc_stat.load(std::memory_order_relaxed); }
 void ClearIntcStat(u32 bits) { g_intc_stat.fetch_and(~bits, std::memory_order_relaxed); }
 
 bool InEeInterrupt() { return S().in_interrupt; }
+u64 EeFrames() { return S().frames; }
 
 // A handler has an EIE of its own (set as it starts); before the first
 // thread runs, EIE stays set.

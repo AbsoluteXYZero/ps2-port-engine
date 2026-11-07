@@ -576,6 +576,7 @@ u64 GsImr();
    clearing those written as 1 (threads.cpp). */
 /* An EE interrupt handler or alarm callback runs now (threads.cpp). */
 bool InEeInterrupt();
+u64 EeFrames();                         // vertical blanks so far
 /* The current thread's Status EIE, which ei/di set (threads.cpp). */
 bool InterruptsEnabled();
 void SetInterruptsEnabled(bool enabled);
