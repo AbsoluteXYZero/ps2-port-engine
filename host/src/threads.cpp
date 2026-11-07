@@ -622,6 +622,15 @@ void LoopHead(lifted::Context& c, u32 address) {
         if (VblankReached()) s.vblank_due = true;
         s.timer_due = true;                 // DeliverTimers raises only what is due
     }
+    // EIE clear (a critical section): what is due stays due. A handler that ran
+    // here could change a list the section is walking: the timer library lost
+    // an alarm that way, and the thread that slept on it never woke.
+    if (!s.current->interrupts_enabled && (s.virtual_time || s.realtime)) {
+        c.budget = s.delivery_requested ? s.saved_budget
+                 : s.virtual_time ? (idle ? kIdleSliceIterations : kSliceIterations) : s.loop_budget;
+        s.delivery_requested = false;
+        return;
+    }
     const bool frame = TakeVblank(s);
     const bool timers = s.timer_due.exchange(false);
     const bool requested = s.delivery_requested;
