@@ -412,12 +412,40 @@ def _verify_share(task):
     _start_worker(game_directory, seeds, dll)
     machine, library, functions = _WORKER
     results = []
-    for number, address in enumerate(addresses, 1):
-        results.append((address, verify(functions[address], machine, library, abi)))
-        # A heartbeat: a watchdog takes long silence for a hang (tools/watchdog.py).
-        if number % 500 == 0:
-            print("    a worker has verified %d of %d" % (number, len(addresses)), flush=True)
+
+    def share():
+        for number, address in enumerate(addresses, 1):
+            try:
+                outcome = verify(functions[address], machine, library, abi)
+            except OSError as error:
+                outcome = "lifted run failed: %s" % error
+            results.append((address, outcome))
+            # A heartbeat: a watchdog takes long silence for a hang (tools/watchdog.py).
+            if number % 500 == 0:
+                print("    a worker has verified %d of %d" % (number, len(addresses)), flush=True)
+
+    # A big stack: a switch's whole body in one lifted function (Dirge of
+    # Cerberus, once its .rodata jump tables were read) overflowed the main
+    # thread's 1 MB under verification and took the whole lift down.
+    import threading
+    threading.stack_size(VERIFY_STACK)
+    failed = []
+
+    def guarded():
+        try:
+            share()
+        except BaseException as error:      # raised again in this thread, below
+            failed.append(error)
+
+    worker = threading.Thread(target=guarded)
+    worker.start()
+    worker.join()
+    if failed:
+        raise failed[0]
     return results
+
+
+VERIFY_STACK = 128 * 1024 * 1024        # Windows' CPython takes less than 256 MB
 
 
 def verify_parallel(addresses, game, seeds, dll, jobs, abi=False) -> dict:
