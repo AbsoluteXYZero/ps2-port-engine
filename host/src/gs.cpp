@@ -13,6 +13,7 @@
 #include "ps2host/gs.h"
 #include "ps2host/profile.h"
 #include "ps2host/dma.h"
+#include "ps2host/run.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -552,6 +553,17 @@ void Gs::SetPrivileged(u32 address, u64 value) {
         std::fputc('P', record_);
         std::fwrite(&address, 4, 1, record_);
         std::fwrite(&value, 8, 1, record_);
+    }
+    // PS2HOST_DISP_LOG=1: each change of a display buffer (DISPFB1/2), with
+    // the frame - when a game stops swapping its buffers.
+    static const bool disp_log = std::getenv("PS2HOST_DISP_LOG") != nullptr;
+    if (disp_log && ((address & 0xFFFF) == 0x0070 || (address & 0xFFFF) == 0x0090)) {
+        const u64 old = dispfb_[(address & 0xFFFF) == 0x0090 ? 1 : 0];
+        if (old != value)
+            std::fprintf(stderr, "[disp] frame %llu DISPFB%d fbp %X fbw %u psm %u dby %u\n",
+                         (unsigned long long)EeFrames(), (address & 0xFFFF) == 0x0090 ? 2 : 1,
+                         unsigned(Bits(value, 0, 9)), unsigned(Bits(value, 9, 6)), unsigned(Bits(value, 15, 5)),
+                         unsigned(Bits(value, 43, 11)));
     }
     switch (address & 0xFFFF) {
         case 0x0000: pmode_ = value; break;

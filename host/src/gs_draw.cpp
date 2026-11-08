@@ -31,6 +31,7 @@
 
 #include "ps2host/gs.h"
 #include "ps2host/profile.h"
+#include "ps2host/run.h"
 
 namespace ps2host {
 namespace gs {
@@ -306,6 +307,26 @@ void Gs::Draw() {
     if (on_draw) {
         Finish();                               // the second renderer reads local memory as of now
         on_draw(DrawCall{Prim(), &Ctx(), texa_, queue_, queued_, fogcol_, (pabe_ & 1) != 0});
+    }
+    // PS2HOST_FBP_LOG=FROM: from frame FROM, a line a frame with the draws into
+    // each buffer (FRAME's fbp) - which buffers a game draws into, frame by frame.
+    static const char* fbp_log_text = std::getenv("PS2HOST_FBP_LOG");
+    if (fbp_log_text) {
+        static const u64 fbp_log_from = std::strtoull(fbp_log_text, nullptr, 10);
+        static u64 fbp_log_frame = 0;
+        static u32 fbp_counts[512] = {};
+        const u64 now = EeFrames();
+        if (now != fbp_log_frame) {
+            if (fbp_log_frame >= fbp_log_from) {
+                std::fprintf(stderr, "[fbp] frame %llu:", (unsigned long long)fbp_log_frame);
+                for (u32 i = 0; i < 512; ++i)
+                    if (fbp_counts[i]) std::fprintf(stderr, " %X=%u", i, fbp_counts[i]);
+                std::fprintf(stderr, "\n");
+            }
+            std::fill(std::begin(fbp_counts), std::end(fbp_counts), 0u);
+            fbp_log_frame = now;
+        }
+        ++fbp_counts[Bits(Ctx().frame, 0, 9)];
     }
     if (trace) {
         const Context& c = Ctx();
