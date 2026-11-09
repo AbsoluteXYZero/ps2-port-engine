@@ -153,18 +153,23 @@ def overlays_source(game, out: str, pairs=()) -> str:
         for a in addresses:
             words = struct.unpack_from("<4I", image.ljust(a - section.addr + 16, b"\0"), a - section.addr)
             lines.append("    " + ", ".join("0x%08Xu" % w for w in words) + ",")
+        lines += ["};", "static const u64 k_%s_hashes[] = {" % space]
+        for a in addresses:
+            size = sizes.get(a, 0)
+            whole = image[a - section.addr:a - section.addr + size]
+            lines.append("    0x%016Xull," % _overlay_hash(whole))
         lines += ["};", ""]
         low = min(r[0] for r in part.code_ranges) if part.code_ranges else section.addr
         high = max(r[1] for r in part.code_ranges) if part.code_ranges else section.addr + len(image)
-        entries.append('    {"%s", 0x%08Xu, 0x%08Xu, k_%s, %d, k_%s_checks},'
-                       % (label, low, high, space, len(addresses), space))
+        entries.append('    {"%s", 0x%08Xu, 0x%08Xu, k_%s, %d, k_%s_checks, k_%s_hashes},'
+                       % (label, low, high, space, len(addresses), space, space))
         print("overlay %s: %d translated functions, %d found at run time"
               % (label, len(addresses) - len(found), len(found)))
     for stale in os.listdir(out):
         if stale.startswith("overlay_") and stale.endswith(".cpp") and stale not in wrappers:
             os.remove(os.path.join(out, stale))
     lines.append("extern const ps2host::OverlayEntry kGuestOverlays[] = {")
-    lines += entries or ["    {nullptr, 0, 0, nullptr, 0, nullptr},"]
+    lines += entries or ["    {nullptr, 0, 0, nullptr, 0, nullptr, nullptr},"]
     lines += ["};", "extern const std::size_t kGuestOverlayCount = %d;" % len(entries), ""]
     return "\n".join(lines)
 
@@ -260,6 +265,16 @@ def generate(game) -> str:
 def vu_manifest_path(game) -> str:
     """Where runs record the microprograms they start (--vu-record): game-derived, in build/."""
     return game.path(os.path.join(game.build, "vu_programs.txt"))
+
+
+def _overlay_hash(data: bytes) -> int:
+    """FNV-1a, 64 bits, of a function's bytes: ps2host::OverlayHash (host.cpp)
+    computes the same over the code in memory."""
+    value = 0xCBF29CE484222325
+    for byte in data:
+        value ^= byte
+        value = (value * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return value
 
 
 def _write_if_changed(path: str, text: str) -> None:

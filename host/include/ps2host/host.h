@@ -45,15 +45,24 @@ void RegisterFunctions(const FunctionEntry* table, std::size_t count);
 /* Code the game loads from its disc over memory the executable leaves free
    (engine/ps2decomp/overlay.py): each overlay's translated functions, sorted by
    address, with the first 16 bytes of each one's original code (`checks`, four
-   words a function). Overlays may share addresses; a call into one runs the
-   function of whichever overlay's code is in memory there. */
+   words a function) and a hash of all its bytes (`hashes`, FNV-1a 64, one a
+   function; may be null). Overlays may share addresses; a call into one runs
+   the function of whichever overlay's code is in memory there. The hash tells
+   apart functions that begin alike: modules a game loads at one address can
+   share a header (Dirge of Cerberus: 128 bytes, the last a jump to the
+   module's own entry). */
 struct OverlayEntry {
     const char* name;
     u32 start, end;                 // its code
     const FunctionEntry* table;
     std::size_t count;
     const u32* checks;
+    const u64* hashes;
 };
+
+/* FNV-1a, 64 bits: the hash `OverlayEntry::hashes` holds (port.py computes the
+   same). */
+u64 OverlayHash(const u8* bytes, std::size_t length);
 void RegisterOverlays(const OverlayEntry* overlays, std::size_t count);
 
 /* The program changed its code (FlushCache): calls are looked up afresh, so a

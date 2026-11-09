@@ -197,6 +197,32 @@ std::size_t g_count = 0;
 u32 g_image_start = 0, g_image_end = 0;       // the executable's bytes, as loaded
 std::unordered_map<u32, FunctionEntry> g_overrides;
 bool g_trace = false;
+
+// PS2HOST_TRACE_FRAMES=FROM-TO[,FROM-TO...]: every call (--trace) only in those
+// frames, each line with its frame - what a game does differently from one
+// frame to another without tracing a whole run.
+bool TraceWindow(u64* frame) {
+    static std::vector<std::pair<u64, u64>> windows;
+    static const bool on = [] {
+        const char* text = std::getenv("PS2HOST_TRACE_FRAMES");
+        if (!text) return false;
+        while (*text) {
+            char* rest = nullptr;
+            const u64 from = std::strtoull(text, &rest, 10);
+            u64 to = from;
+            if (*rest == '-') to = std::strtoull(rest + 1, &rest, 10);
+            windows.emplace_back(from, to);
+            if (*rest != ',') break;
+            text = rest + 1;
+        }
+        return !windows.empty();
+    }();
+    if (!on) return false;
+    *frame = EeFrames();
+    for (const auto& [from, to] : windows)
+        if (*frame >= from && *frame <= to) return true;
+    return false;
+}
 bool g_all_notes = false;
 std::vector<u32> g_watch;
 std::set<std::string> g_noted;
@@ -232,7 +258,15 @@ const FunctionEntry* FindInOverlay(u32 address, bool* in_overlay) {
         const u32* check = o.checks + 4 * (at - o.table);
         const u32 length = at->size && at->size < 16 ? at->size : 16;
         const u8* here = GuestMemory().Translate(address, length);
-        if (here && std::memcmp(here, check, length) == 0) {
+        bool same = here && std::memcmp(here, check, length) == 0;
+        // Its first bytes alike, the whole function must be too: modules loaded
+        // at one address can begin with the same header.
+        if (same && o.hashes && at->size > length) {
+            const u8* whole = GuestMemory().Translate(address, at->size);
+            const u64 expected = o.hashes[at - o.table];
+            same = whole && OverlayHash(whole, at->size) == expected;
+        }
+        if (same) {
             if (!g_overlay_overrides.empty()) {
                 const auto mine = g_overlay_overrides.find({o.name, address});
                 if (mine != g_overlay_overrides.end()) return &mine->second;
@@ -341,6 +375,15 @@ void RegisterFunctions(const FunctionEntry* table, std::size_t count) {
     ApplySdkOverrides(table, count);
 }
 
+u64 OverlayHash(const u8* bytes, std::size_t length) {
+    u64 hash = 0xCBF29CE484222325ull;
+    for (std::size_t i = 0; i < length; ++i) {
+        hash ^= bytes[i];
+        hash *= 0x100000001B3ull;
+    }
+    return hash;
+}
+
 void RegisterOverlays(const OverlayEntry* overlays, std::size_t count) {
     g_overlays = overlays;
     g_overlay_count = count;
@@ -411,6 +454,9 @@ void Dispatch(lifted::Context& c, u32 address) {
     if (line.address == address && line.entry && g_watch.empty()) {
         ++*line.count;
         if (g_trace) std::fprintf(stderr, "[call] %s\n", Describe(address).c_str());
+        u64 traced_frame = 0;
+        if (!g_trace && TraceWindow(&traced_frame))
+            std::fprintf(stderr, "[call] %llu %s\n", (unsigned long long)traced_frame, Describe(address).c_str());
         Frame frame(address);
         try {
             line.entry->function(c);
@@ -439,8 +485,11 @@ void Dispatch(lifted::Context& c, u32 address) {
         throw Unimplemented{"a call to " + Hex(address) + ", which has no translated function"};
     }
     u64& count = RunStats().calls[address];
+    u64 traced_frame = 0;
     if (++count == 1 || g_trace)
         std::fprintf(stderr, "[call] %s\n", Describe(address).c_str());
+    else if (TraceWindow(&traced_frame))
+        std::fprintf(stderr, "[call] %llu %s\n", (unsigned long long)traced_frame, Describe(address).c_str());
     if (cacheable) line = CachedCall{address, entry, &count};
     if (std::find(g_watch.begin(), g_watch.end(), address) != g_watch.end()) {
         std::fprintf(stderr, "[watch] %s a0=%016llX a1=%016llX a2=%016llX a3=%016llX "

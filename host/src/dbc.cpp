@@ -122,6 +122,20 @@ std::vector<Press>& Script() {
     static std::vector<Press> presses;
     return presses;
 }
+// Inputs from 16 are a stick pushed fully one way (--press lup@...): the left
+// stick up, down, left, right, then the right stick's - a game that moves by
+// the stick (Dirge of Cerberus) driven in a scripted run.
+constexpr int kStickInputs = 16;
+const char* const kStickNames[8] = {"lup", "ldown", "lleft", "lright", "rup", "rdown", "rleft", "rright"};
+// A stick press into the report's stick bytes (right X, Y, left X, Y).
+void PushStick(int input, u8* sticks) {
+    const int which = input - kStickInputs;
+    const bool left = which < 4;
+    const int direction = which % 4;
+    const int axis = (left ? 2 : 0) + (direction < 2 ? 1 : 0);    // Y for up and down
+    const bool low = direction == 0 || direction == 2;              // up and left are 0
+    sticks[axis] = low ? 0x00 : 0xFF;
+}
 // Scripted keys (--key): (virtual key, first frame, last frame).
 struct KeyPress { int key; u64 from, to; };
 std::vector<KeyPress>& KeyScript() {
@@ -149,6 +163,10 @@ HostPadState ScriptedPad(u32 n) {
     HostPadState pad;
     for (const Press& p : Script())
         if (p.device == n && g_frame >= p.from && g_frame <= p.to) {
+            if (p.input >= kStickInputs) {
+                PushStick(p.input, pad.sticks);
+                continue;
+            }
             pad.buttons |= u16(1u << p.input);
             if (p.input == 8) pad.l2 = p.pressure;
             if (p.input == 9) pad.r2 = p.pressure;
@@ -212,9 +230,16 @@ void PadData(u32 port, u8* data) {
     // The player's own presses (--press without padN:) are player 1's.
     static const bool script_controller = std::getenv("PS2HOST_SCRIPT_CONTROLLER") != nullptr;
     HostPadState scripted;
+    u8 script_sticks[4] = {0x80, 0x80, 0x80, 0x80};     // the player's scripted stick presses
+    bool script_stick = false;
     if (Everyones(port))
         for (const Press& p : Script())
             if (!p.device && g_frame >= p.from && g_frame <= p.to) {
+                if (p.input >= kStickInputs) {
+                    PushStick(p.input, script_controller ? scripted.sticks : script_sticks);
+                    script_stick = true;
+                    continue;
+                }
                 if (script_controller) {
                     scripted.buttons |= u16(1u << p.input);
                     if (p.input == 8) scripted.l2 = p.pressure;
@@ -302,6 +327,10 @@ void PadData(u32 port, u8* data) {
     // scripted press's its own. (Sticks read as 0 are pushed fully up and
     // left: with them there, the frontend saw input held and never a press.)
     for (u32 i = 2; i < 6; ++i) data[i] = controller ? pad.sticks[i - 2] : 0x80;
+    // A scripted stick press (--press lup@...) on the axes it pushes.
+    if (script_stick && !PcMenuOpen())
+        for (u32 i = 2; i < 6; ++i)
+            if (script_sticks[i - 2] != 0x80) data[i] = script_sticks[i - 2];
     static const int kPressure[12] = {5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
     for (u32 i = 0; i < 12; ++i) data[6 + i] = (buttons >> kPressure[i]) & 1 ? 0 : pressure[kPressure[i]];
     if (port == 0) RecordOrReplay(data);    // (port 0's alone: one player's session)
@@ -519,6 +548,11 @@ bool ScriptPress(const std::string& spec, u64 from, u64 to, u8 pressure) {
     for (int i = 0; i < 16; ++i)
         if (button == kNames[i]) {
             Script().push_back({i, from, to, pressure, device});
+            return true;
+        }
+    for (int i = 0; i < 8; ++i)
+        if (button == kStickNames[i]) {
+            Script().push_back({kStickInputs + i, from, to, pressure, device});
             return true;
         }
     return false;

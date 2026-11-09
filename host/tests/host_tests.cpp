@@ -1791,8 +1791,54 @@ void OverlaysRunWhatIsLoaded() {
     ps2host::RegisterOverlays(nullptr, 0);
 }
 
+// Two modules with the same header (their first 16 bytes alike) at one
+// address: the hash of the whole function tells which one is loaded.
+void OverlaysWithOneHeader() {
+    static const ps2host::FunctionEntry a[] = {{0x00500000u, OverlayA, "a", 32u}};
+    static const ps2host::FunctionEntry b[] = {{0x00500000u, OverlayB, "b", 32u}};
+    static const u32 header[] = {0u, 0u, 0x1000001Du, 0u};
+    static const u32 a_tail[] = {0x0802AC3Du, 0u, 0u, 0u};   // j to a's entry
+    static const u32 b_tail[] = {0x082A8142u, 0u, 0u, 0u};   // j to b's entry
+    u8 a_bytes[32];
+    u8 b_bytes[32];
+    std::memcpy(a_bytes, header, 16);
+    std::memcpy(a_bytes + 16, a_tail, 16);
+    std::memcpy(b_bytes, header, 16);
+    std::memcpy(b_bytes + 16, b_tail, 16);
+    static u64 a_hash[1];
+    static u64 b_hash[1];
+    a_hash[0] = ps2host::OverlayHash(a_bytes, 32);
+    b_hash[0] = ps2host::OverlayHash(b_bytes, 32);
+    static const ps2host::OverlayEntry overlays[] = {
+        {"a", 0x00500000u, 0x00500100u, a, 1, header, a_hash},
+        {"b", 0x00500000u, 0x00500100u, b, 1, header, b_hash},
+    };
+    ps2host::RegisterOverlays(overlays, 2);
+    ps2host::Memory& m = ps2host::GuestMemory();
+    lifted::Context c{};
+    for (int i = 0; i < 8; ++i) m.Write(0x00500000u + 4 * i, reinterpret_cast<const u32*>(b_bytes)[i], 4);
+    ps2host::CodeChanged();
+    ps2host::Dispatch(c, 0x00500000u);
+    Check(g_overlay_ran == 2, "overlays, one header: the loaded module's function runs");
+    for (int i = 0; i < 8; ++i) m.Write(0x00500000u + 4 * i, reinterpret_cast<const u32*>(a_bytes)[i], 4);
+    ps2host::CodeChanged();
+    ps2host::Dispatch(c, 0x00500000u);
+    Check(g_overlay_ran == 1, "overlays, one header: the other module loaded, its function runs");
+    m.Write(0x00500010u, 0x08000000u, 4);
+    ps2host::CodeChanged();
+    bool refused = false;
+    try {
+        ps2host::Dispatch(c, 0x00500000u);
+    } catch (const ps2host::Unimplemented&) {
+        refused = true;
+    }
+    Check(refused, "overlays, one header: a third module's code is not run as either");
+    ps2host::RegisterOverlays(nullptr, 0);
+}
+
 int main() {
     OverlaysRunWhatIsLoaded();
+    OverlaysWithOneHeader();
     MirrorsReachTheSameRam();
     LoadsExtendAsTheEeDoes();
     OutsideMemoryFaults();
