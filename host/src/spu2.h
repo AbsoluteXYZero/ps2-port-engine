@@ -88,8 +88,9 @@ public:
     void GetEffectAttr(u32 core, u32* mode, s32* depth_left, s32* depth_right, u32* delay, u32* feedback) const;
 
     /* A core's sound-data input: `size` bytes of PCM at `data` (it stays
-       there, the source's memory), from its start; null stops it. */
-    void SetInput(u32 core, const u8* data, u32 size);
+       there, the source's memory), from `start` bytes in (0: its start);
+       null stops it. */
+    void SetInput(u32 core, const u8* data, u32 size, u32 start = 0);
 
     /* Data into (or out of) SPU RAM at a byte address, as a transfer would. */
     void Write(u32 address, const u8* data, u32 size);

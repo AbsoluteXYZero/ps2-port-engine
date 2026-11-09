@@ -587,18 +587,22 @@ void Spu2::Envelope(Voice& v) {
     }
 }
 
-void Spu2::SetInput(u32 core, const u8* data, u32 size) {
-    Core& c = cores_[core & 1];
-    c.input = size >= 0x400 ? data : nullptr;
-    c.input_size = size;
-    c.input_sample = 0;
-    c.input_hash[0] = c.input_hash[1] = 0;
-}
-
 namespace {
 // Samples in a core's input buffer (256 a 0x400-byte block).
 Spu2::u32 InputFrames(Spu2::u32 size) { return size / 0x400 * 256; }
 }  // namespace
+
+void Spu2::SetInput(u32 core, const u8* data, u32 size, u32 start) {
+    Core& c = cores_[core & 1];
+    c.input = size >= 0x400 ? data : nullptr;
+    c.input_size = size;
+    // The buffer is planar, 0x400-byte blocks of 256 left then 256 right
+    // samples: `start` bytes in is that block's sample.
+    const u32 frames = InputFrames(size);
+    const u32 sample = (start / 0x400) * 256 + (start % 0x200) / 2;
+    c.input_sample = frames ? sample % frames : 0;
+    c.input_hash[0] = c.input_hash[1] = 0;
+}
 
 Spu2::u32 Spu2::InputHalf(u32 core) const {
     const Core& c = cores_[core & 1];
@@ -879,6 +883,14 @@ void Spu2::InputHalfBegun(Core& c) {
     ++c.input_halves;
     if (!silent && hash == c.input_hash[half]) ++c.input_stale;
     c.input_hash[half] = hash;
+    // PS2HOST_SPU_BLOCK_DUMP=<file>: each half of a block transfer's buffer,
+    // raw from the source's memory, as it begins to play: what the driver
+    // wrote, before the SPU2 reads it (PS2HOST_SPU_INPUT_DUMP is as played).
+    static std::FILE* const raw = [] {
+        const char* path = std::getenv("PS2HOST_SPU_BLOCK_DUMP");
+        return path ? std::fopen(path, "wb") : nullptr;
+    }();
+    if (raw) std::fwrite(p, 1, bytes, raw);
 }
 
 }  // namespace iop

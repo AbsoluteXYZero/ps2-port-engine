@@ -7,6 +7,8 @@
 #define PS2HOST_IOP_VM_INTERNAL_H
 
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -176,6 +178,18 @@ struct Vm {
     void Write(u32 address, u32 value, u32 size) {
         u8* p = At(address, size);
         if (!p) WriteFault(address, value);
+        // PS2HOST_IOP_WATCH=<address>: each store to that word (the first
+        // 400), with the instruction making it.
+        static const u32 watch = [] {
+            const char* text = std::getenv("PS2HOST_IOP_WATCH");
+            return text ? u32(std::strtoul(text, nullptr, 16)) : 0xFFFFFFFFu;
+        }();
+        static u32 watched = 0;
+        if ((address & ~3u) == watch && watched < 400) {
+            ++watched;
+            std::fprintf(stderr, "[iop-write] 0x%08X <- 0x%08X (%u bytes) at pc 0x%08X\n", unsigned(address),
+                         unsigned(value), unsigned(size), unsigned(executing));
+        }
         if (size == 4) std::memcpy(p, &value, 4);
         else if (size == 2) { const u16 half = u16(value); std::memcpy(p, &half, 2); }
         else if (size == 1) *p = u8(value);

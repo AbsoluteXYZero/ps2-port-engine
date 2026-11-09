@@ -1444,6 +1444,10 @@ void SpuPlaysItsSoundDataInput() {
     Check(!muted.empty() && muted[muted.size() - 2] == 0 && muted.back() == 0,
           "SPU2: the sound-data input at BVOL 0 is silent");
     Check(!stopped.empty() && stopped.back() == 0, "SPU2: a stopped input is silent");
+    // SD_TRANS_WRITE_FROM: the input starts inside its buffer.
+    Spu2 from;
+    from.SetInput(1, pcm.data(), Spu2::u32(pcm.size()), 0x400);
+    Check(from.InputActive(1) && from.InputHalf(1) == 1, "SPU2: an input started from its second half plays it first");
 }
 
 // The cores' routing (PCSX2's mixer): core 0's output is core 1's external

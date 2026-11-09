@@ -363,17 +363,19 @@ inline void MoveFromHiLo(u64& out_lo, u64& out_hi, u64 lo, u64 hi, u64 lo1, u64 
         out_hi = pair[1];
         return;
     }
+    // .lh and .sh: in each doubleword two of LO's words, then HI's two (PCSX2's
+    // PMFHL; the order pmulth leaves its products in, put back). Taken a
+    // LO word then a HI word, the halfwords of a 16-bit stream came out of
+    // order and half of them saturated (Dirge of Cerberus's music stream).
+    const u32 order[8] = {lows[0], lows[1], highs[0], highs[1], lows[2], lows[3], highs[2], highs[3]};
     u64 halves[2] = {0, 0};
-    for (int lane = 0; lane < 4; ++lane) {
-        const u32 pair[2] = {lows[lane], highs[lane]};
-        for (int i = 0; i < 2; ++i) {
-            s32 value = (s32)pair[i];
-            if (fmt == 4) {
-                if (value > 0x7FFF) value = 0x7FFF;
-                if (value < -0x8000) value = -0x8000;
-            }
-            halves[lane / 2] |= (u64)(std::uint16_t)value << (32 * (lane % 2) + 16 * i);
+    for (int i = 0; i < 8; ++i) {
+        s32 value = (s32)order[i];
+        if (fmt == 4) {
+            if (value > 0x7FFF) value = 0x7FFF;
+            if (value < -0x8000) value = -0x8000;
         }
+        halves[i / 4] |= (u64)(std::uint16_t)value << (16 * (i % 4));
     }
     out_lo = halves[0];
     out_hi = halves[1];

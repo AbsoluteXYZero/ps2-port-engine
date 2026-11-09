@@ -1396,13 +1396,15 @@ def _op_pmfhl(fmt: int):
                 value = max(-0x80000000, min(0x7FFFFFFF, value))
                 out |= (value & MASK64) << (64 * i)
         else:
+            # .lh / .sh: in each doubleword two of LO's words, then HI's two
+            # (PCSX2's PMFHL: the order pmulth leaves its products in, put back).
+            order = (lows[0], lows[1], highs[0], highs[1], lows[2], lows[3], highs[2], highs[3])
             halves = []
-            for lane in range(4):
-                for word in (lows[lane], highs[lane]):
-                    if fmt == 3:
-                        halves.append(word & 0xFFFF)
-                    else:
-                        halves.append(max(-0x8000, min(0x7FFF, signed(word))) & 0xFFFF)
+            for word in order:
+                if fmt == 3:
+                    halves.append(word & 0xFFFF)
+                else:
+                    halves.append(max(-0x8000, min(0x7FFF, signed(word))) & 0xFFFF)
             out = sum(half << (16 * i) for i, half in enumerate(halves))
         _q_set(m, ins.rd, out)
     return run

@@ -1138,6 +1138,36 @@ Outcome SdInit(Vm&, Context& c) {
     s.irq_callback = 0;
     for (u32 core = 0; core < 2; ++core)
         for (u32 which : {0x18u, 0x19u, 0x1Au, 0x1Bu}) S().spu.SetSwitch((which << 8) | core, 0xFFFFFF);
+    // The cores' mix and volumes, as libsd's InitCoreVolume writes them
+    // (ps2sdk freesd.c): MMIX lets every source in (core 1 also core 0's
+    // output); with flag 0 the main and reverb volumes go to 0; core 1 hears
+    // core 0 at full volume; the sound-data inputs start silent. A driver
+    // that cleared MMIX before it unloaded (Dirge of Cerberus's sound driver,
+    // ahead of a movie) left the next one's sceSdInit with no input mix: the
+    // movie's sound, streamed into core 0, was never heard.
+    const bool keep_volumes = (c.r[4] & 1) != 0;
+    // A full init (flag 0) resets the cores (freesd.c ResetAll: ATTR 0 and
+    // the AutoDMA control cleared), which ends a block transfer still
+    // running. Left playing, a movie's stream that was skipped looped over
+    // IOP memory its driver had freed: full-scale noise under the title.
+    if (!keep_volumes) {
+        for (u32 core = 0; core < 2; ++core) {
+            S().block[core].active = false;
+            S().spu.SetInput(core, nullptr, 0);
+        }
+    }
+    S().spu.SetParam(0x0800, 0x0FF0);                // MMIX
+    S().spu.SetParam(0x0801, 0x0FFC);
+    for (u32 core = 0; core < 2; ++core) {
+        if (!keep_volumes) {
+            for (u32 which : {0x09u, 0x0Au, 0x0Bu, 0x0Cu}) S().spu.SetParam((which << 8) | core, 0);  // MVOL, EVOL
+        }
+        const u32 external = core == 1 ? 0x7FFFu : 0u;
+        S().spu.SetParam((0x0Du << 8) | core, external);  // AVOLL
+        S().spu.SetParam((0x0Eu << 8) | core, external);  // AVOLR
+        S().spu.SetParam((0x0Fu << 8) | core, 0);         // BVOLL
+        S().spu.SetParam((0x10u << 8) | core, 0);         // BVOLR
+    }
     return Ret(c, KE_OK);
 }
 
@@ -1240,10 +1270,21 @@ Outcome SdBlockTrans(Vm& vm, Context& c) {
         return Ret(c, 0);
     }
     b.active = true;
-    // Written to the core (SD_TRANS_WRITE): its sound-data input plays the
-    // buffer, from IOP memory, as the half-buffer interrupts below pace it.
-    if ((mode & 3) == 0 && address < kRamSize && size <= kRamSize - address)
-        S().spu.SetInput(channel, vm.ram + address, size);
+    // Written to the core (SD_TRANS_WRITE, or SD_TRANS_WRITE_FROM: from the
+    // address in the fifth argument, inside the buffer): its sound-data input
+    // plays the buffer, from IOP memory, as the half-buffer interrupts below
+    // pace it. Dirge of Cerberus streams its movies' sound (sdr_driver, core 0)
+    // and its sound driver's streams (core 1) with WRITE_FROM and a loop
+    // (0x13); taken for a write only, both were silent.
+    const u32 kind = mode & 3;
+    if ((kind == 0 || kind == 3) && address < kRamSize && size <= kRamSize - address) {
+        u32 start = 0;
+        if (kind == 3) {
+            const u32 from = A(vm, c, 4);
+            if (from >= address && from < address + size) start = from - address;
+        }
+        S().spu.SetInput(channel, vm.ram + address, size, start);
+    }
     b.address = address;
     b.size = size;
     b.half = 0;

@@ -12,8 +12,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "ps2host/disc.h"
 #include "ps2host/memory.h"
@@ -221,6 +223,29 @@ void KernelSyscall(lifted::Context& c) {
                     for (u32 w = 0; w < size && w < 64; w += 4)
                         std::fprintf(stderr, " %08X", u32(m.Read(src + w, 4)));
                     std::fprintf(stderr, "\n");
+                }
+            }
+            {
+                // PS2HOST_SIF_WATCH=<IOP address>: the transfers that write it
+                // (the first 200), with the EE function sending them.
+                static const u32 watch = [] {
+                    const char* text = std::getenv("PS2HOST_SIF_WATCH");
+                    return text ? u32(std::strtoul(text, nullptr, 16)) : 0xFFFFFFFFu;
+                }();
+                static u32 seen = 0;
+                if (watch != 0xFFFFFFFFu && seen < 200) {
+                    Memory& m = GuestMemory();
+                    for (u32 i = 0; i < Arg(c, 1); ++i) {
+                        const u32 t = Arg(c, 0) + 16 * i;
+                        const u32 src = u32(m.Read(t, 4)), dest = u32(m.Read(t + 4, 4)) & 0x1FFFFF;
+                        const u32 size = u32(m.Read(t + 8, 4));
+                        if (watch >= dest && watch < dest + size) {
+                            ++seen;
+                            const std::vector<u32>& calls = CurrentCalls();
+                            std::fprintf(stderr, "[sif-watch] src=0x%08X dest=0x%08X size=%u from 0x%08X\n", src,
+                                         dest, size, calls.empty() ? 0u : calls.back());
+                        }
+                    }
                 }
             }
             SifDma(Arg(c, 0), Arg(c, 1));
