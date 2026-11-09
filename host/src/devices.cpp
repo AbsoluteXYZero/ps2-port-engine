@@ -778,6 +778,46 @@ void DmaChannelEnded(u32 channel) {
     PostDmac(channel);
 }
 
+namespace {
+constexpr u32 kGsBusdir = 0x12001040u;
+constexpr u32 kVif1Stat = 0x10003C00u;
+constexpr u32 kVif1StatFqc = 0x1Fu << 24;
+bool g_gs_busdir = false;                   // BUSDIR: the GS sends to the EE
+u8 g_readback_qword[16] = {};               // the FIFO's quadword being read
+}  // namespace
+
+void InstallGsReadback() {
+    Memory& m = GuestMemory();
+    // GS to memory with the bus reversed (BUSDIR 1, VIF1_STAT.FDR): besides
+    // VIF1's DMA (Walk), a program may read the transfer with the CPU from
+    // VIF1's FIFO, a quadword at a time, once VIF1_STAT.FQC says data is
+    // there. sceGsExecStoreImage reads the quadwords after a DMA of whole
+    // blocks of 8 that way, then the padding (Dirge of Cerberus: with FQC
+    // always 0 it gave up after 16M polls, -1, a cutscene stopped for 300
+    // frames each time). The FIFO is never empty while the bus is reversed:
+    // what is read past the image is zeros.
+    m.OnWrite(kGsBusdir, [](u32, u64 value) { g_gs_busdir = (value & 1) != 0; });
+    m.OnRead(kVif1Stat, [](u32, u64 stored) {
+        if (!g_gs_busdir) return stored;
+        return (stored & ~u64(kVif1StatFqc)) | (u64(16) << 24);
+    });
+    m.OnRead(kVif1Fifo, [](u32, u64 stored) {
+        if (!g_gs_busdir) return stored;
+        JoinVif1("GS readback through VIF1's FIFO");
+        SyncGs();
+        gs::TheGs().ReadTransfer(g_readback_qword, 16);
+        u64 low = 0;
+        std::memcpy(&low, g_readback_qword, 8);
+        return low;
+    });
+    m.OnRead(kVif1Fifo + 8, [](u32, u64 stored) {
+        if (!g_gs_busdir) return stored;
+        u64 high = 0;
+        std::memcpy(&high, g_readback_qword + 8, 8);
+        return high;
+    });
+}
+
 void InstallDevices() {
     Memory& m = GuestMemory();
     for (const Channel& ch : kChannels) {
@@ -889,6 +929,7 @@ void InstallDevices() {
         const u64 finish = g_gs_finish ? 2u : 0u;
         return (stored & ~u64((1u << 13) | 2u)) | field | finish | (1u << 3);   // VSINT pending
     });
+    InstallGsReadback();
     m.OnRead(0x1000F000u, [](u32, u64) { return u64(IntcStat()); });     // INTC_STAT
     m.OnWrite(0x1000F000u, [](u32, u64 value) { ClearIntcStat(u32(value) & 0x7FFFu); });
     InstallTimers();

@@ -170,6 +170,9 @@ const char* SyscallName(s32 service);
 
 /* Device registers with hardware meaning (devices.cpp). */
 void InstallDevices();
+/* GS to memory read by the CPU from VIF1's FIFO while BUSDIR is reversed
+   (VIF1_STAT.FQC, 0x10005000); InstallDevices installs it. */
+void InstallGsReadback();
 /* Each vertical blank: write the displayed picture to `dir` every `every`
    frames, at most `limit` of them (--frames). */
 void SetFrameDumps(const std::string& dir, int every, int limit, u64 from = 0);

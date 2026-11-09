@@ -569,6 +569,38 @@ void GsTakesImagesInBlocks() {
     Check(wrong == 0, "GS image packets taken in blocks store as a word at a time");
 }
 
+// GS to memory read with the CPU through VIF1's FIFO while BUSDIR is reversed
+// (sceGsExecStoreImage's quadwords after its DMA): VIF1_STAT.FQC says data is
+// there, and 0x10005000 gives the image in order, then zeros.
+void GsReadbackThroughVif1Fifo() {
+    using namespace ps2host::gs;
+    ps2host::InstallGsReadback();
+    ps2host::Memory& m = ps2host::GuestMemory();
+    Gs& gs = TheGs();
+    for (u32 x = 0; x < 8; ++x) gs.memory.Write(0x100, 1, x, 0, PSMCT32, 0x11110000u + x);
+    gs.WriteRegister(0x50, u64(0x100) | u64(1) << 16 | u64(PSMCT32) << 24);  // BITBLTBUF: SBP 0x100, SBW 1
+    gs.WriteRegister(0x51, 0);                                                  // TRXPOS: 0, 0
+    gs.WriteRegister(0x52, 8 | u64(1) << 32);                                   // TRXREG: 8 x 1
+    gs.WriteRegister(0x53, 1);                                                  // TRXDIR: local to host
+    const auto fqc = [&] { return (m.Read(0x10003C00u, 4) >> 24) & 0x1F; };
+    Check(fqc() == 0, "GS readback: no data in VIF1's FIFO with the bus forward");
+    m.Write(0x12001040u, 1, 8);                                                 // BUSDIR: GS to EE
+    Check(fqc() != 0, "GS readback: VIF1_STAT.FQC shows data with the bus reversed");
+    const auto pair = [](u32 a, u32 b) { return u64(a) | u64(b) << 32; };
+    bool in_order = true;
+    for (u32 q = 0; q < 2; ++q) {
+        const u64 low = m.Read(0x10005000u, 8);
+        const u64 high = m.Read(0x10005008u, 8);
+        const u32 first = 0x11110000u + 4 * q;
+        if (low != pair(first, first + 1) || high != pair(first + 2, first + 3)) in_order = false;
+    }
+    Check(in_order, "GS readback: the FIFO gives the image's pixels in order");
+    const u64 past = m.Read(0x10005000u, 8) | m.Read(0x10005008u, 8);
+    Check(past == 0, "GS readback: past the image, zeros");
+    m.Write(0x12001040u, 0, 8);
+    Check(fqc() == 0, "GS readback: the bus forward again, the FIFO empty");
+}
+
 // cells whose right edge lies on a whole pixel, translucent: drawn on both
 // sides they doubled a column.
 void GsFillsTopLeft() {
@@ -1857,6 +1889,7 @@ int main() {
     VifUnpacksInRunsAsWordByWord();
     GsKeepsAFlatDepthExact();
     GsFillsTopLeft();
+    GsReadbackThroughVif1Fifo();
     GsTakesImagesInBlocks();
     GsTakesRegisterPacketsInBlocks();
     TexturePackNamesAsPcsx2();
