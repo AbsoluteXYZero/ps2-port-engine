@@ -51,6 +51,7 @@
 #include "ps2host/host.h"
 #include "ps2host/memory.h"
 #include "ps2host/run.h"
+#include "ps2host/settings.h"
 
 namespace ps2host {
 
@@ -113,6 +114,37 @@ const std::pair<int, int> kKeys[] = {
     {0, VK_BACK}, {3, VK_RETURN}, {4, VK_UP}, {5, VK_RIGHT}, {6, VK_DOWN}, {7, VK_LEFT},
     {8, '1'}, {9, '3'}, {10, 'Q'}, {11, 'E'}, {12, 'V'}, {13, 'C'}, {14, 'X'}, {15, 'Z'},
 };
+
+// The key (or mouse button) for each input: the player's own (key_<input>
+// in the PC settings, a Windows virtual-key code like 0x58, or "none"), else
+// kKeys'. Inputs 16-23 push the sticks - the left stick up, down, left,
+// right, then the right stick's (W A S D and I J K L unless chosen): a game
+// played by the stick can be played from the keyboard. Read once, the
+// settings loaded by then.
+constexpr int kKeyInputs = 24;
+const int* KeyboardKeys() {
+    static int keys[kKeyInputs] = {};
+    static bool read = false;
+    if (read) return keys;
+    read = true;
+    for (const auto& [input, key] : kKeys) keys[input] = key;
+    const int sticks[8] = {'W', 'S', 'A', 'D', 'I', 'K', 'J', 'L'};
+    for (int i = 0; i < 8; ++i) keys[16 + i] = sticks[i];
+    static const char* const kInputs[kKeyInputs] = {
+        "select", "l3", "r3", "start", "up", "right", "down", "left", "l2", "r2", "l1", "r1",
+        "triangle", "circle", "cross", "square", "lup", "ldown", "lleft", "lright", "rup", "rdown", "rleft", "rright"};
+    for (int input = 0; input < kKeyInputs; ++input) {
+        const std::string value = Setting(std::string("key_") + kInputs[input]);
+        if (value.empty()) continue;
+        if (value == "none") {
+            keys[input] = 0;
+            continue;
+        }
+        const long code = std::strtol(value.c_str(), nullptr, 0);
+        if (code > 0 && code < 0xFF) keys[input] = int(code);
+    }
+    return keys;
+}
 
 // Scripted presses (--press): (input, first frame, last frame, pressure), and
 // the scripted controller pressing it (--press padN:..., N from 1), or 0: the
@@ -219,8 +251,9 @@ void PadData(u32 port, u8* data) {
             for (int i = 0; i < 16; ++i)
                 if (keys & (1u << i)) pressure[i] = 0xFF;
         } else {
-            for (const auto& [input, key] : kKeys)
-                if (Pressed(key)) keys |= u16(1u << input), pressure[input] = 0xFF;
+            const int* chosen = KeyboardKeys();
+            for (int input = 0; input < 16; ++input)
+                if (chosen[input] > 0 && Pressed(chosen[input])) keys |= u16(1u << input), pressure[input] = 0xFF;
         }
     }
     buttons &= u16(~keys);
@@ -327,6 +360,16 @@ void PadData(u32 port, u8* data) {
     // scripted press's its own. (Sticks read as 0 are pushed fully up and
     // left: with them there, the frontend saw input held and never a press.)
     for (u32 i = 2; i < 6; ++i) data[i] = controller ? pad.sticks[i - 2] : 0x80;
+    // The keyboard's stick keys (KeyboardKeys' 16-23), pushing a stick fully
+    // one way on the axes it moves; a controller's stick pushed further wins.
+    if (Drives(port, kKeyboardDevice) && !g_keyboard_mapper && !PcMenuOpen()) {
+        const int* chosen = KeyboardKeys();
+        u8 key_sticks[4] = {0x80, 0x80, 0x80, 0x80};
+        for (int k = 0; k < 8; ++k)
+            if (chosen[16 + k] > 0 && Pressed(chosen[16 + k])) PushStick(kStickInputs + k, key_sticks);
+        for (u32 i = 2; i < 6; ++i)
+            if (key_sticks[i - 2] != 0x80 && std::abs(int(data[i]) - 0x80) < 0x40) data[i] = key_sticks[i - 2];
+    }
     // A scripted stick press (--press lup@...) on the axes it pushes.
     if (script_stick && !PcMenuOpen())
         for (u32 i = 2; i < 6; ++i)

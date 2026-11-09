@@ -253,6 +253,10 @@ void QuitGame() { g_closed = true; }
 
 bool HostKeyDown(int key) {
     if (ScriptedKeyDown(key)) return true;          // --key
+    // The mouse's buttons (left, right, middle, the two side buttons) have
+    // virtual-key codes but no scancode: read from Windows itself.
+    if (key == VK_LBUTTON || key == VK_RBUTTON || key == VK_MBUTTON || key == VK_XBUTTON1 || key == VK_XBUTTON2)
+        return (GetAsyncKeyState(key) & 0x8000) != 0;
 #ifdef PS2HOST_VULKAN
     if (g_display) return g_display->KeyDown(Scancode(key));
 #endif
