@@ -161,6 +161,19 @@ void Device::Render(float* out, unsigned frames) {
         fade = kFadeFrames;
         smoothed_fill = double(available);
     }
+    // Far fuller than the target (a burst after a hitch, a load, a movie): the
+    // rate control's 0.5% would take minutes to play it down, and every sound
+    // would be that late until then - a menu's click 600 ms after the press.
+    // Skip ahead to the target instead, faded in from there.
+    const unsigned long long ceiling = 3ull * target_frames;
+    if (available > ceiling) {
+        const unsigned long long newest = ring.written.load(std::memory_order_acquire);
+        ring.read.store(newest - target_frames, std::memory_order_release);
+        smoothed_fill = double(target_frames);
+        phase = 0;
+        fade = kFadeFrames;
+        if (log) stats.dropped += available - target_frames;
+    }
     // Faster when fuller than the target, slower when emptier: the step, in
     // ring frames per device frame.
     const double error = (smoothed_fill - double(target_frames)) / double(target_frames);
