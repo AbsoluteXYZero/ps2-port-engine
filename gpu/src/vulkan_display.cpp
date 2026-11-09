@@ -183,6 +183,7 @@ public:
         std::lock_guard<std::mutex> hold(triggers_lock_);
         trigger_targets_ = std::move(ids);
     }
+    void SetPadMapping(const std::vector<std::string>& sources) override;
     std::vector<ControllerInfo> Controllers() const override;
     bool PadOf(std::uint32_t id, PadState* state) const override;
     void ReleaseController() override;
@@ -2009,27 +2010,59 @@ std::uint8_t FamilyOf(SDL_Gamepad* pad) {
     }
 }
 
+/* Where each DualShock 2 input comes from (SetPadMapping): the usual
+   controller input, another button, a trigger, or nothing. */
+struct PadSource {
+    enum Kind : int { kUsual, kButton, kTrigger, kNothing };
+    Kind kind = kUsual;
+    int id = 0;                             // an SDL_GamepadButton or SDL_GamepadAxis
+};
+PadSource g_pad_sources[16];
+
+/* The usual source of DualShock 2 input `input` (PadState's order): SDL's
+   buttons by position - south is the DualShock's cross - and the triggers
+   for L2 and R2. */
+PadSource UsualSource(int input) {
+    static const SDL_GamepadButton kButtons[16] = {
+        SDL_GAMEPAD_BUTTON_BACK,      SDL_GAMEPAD_BUTTON_LEFT_STICK,    SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+        SDL_GAMEPAD_BUTTON_START,     SDL_GAMEPAD_BUTTON_DPAD_UP,       SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+        SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT,     SDL_GAMEPAD_BUTTON_INVALID,
+        SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
+        SDL_GAMEPAD_BUTTON_NORTH,     SDL_GAMEPAD_BUTTON_EAST,          SDL_GAMEPAD_BUTTON_SOUTH,
+        SDL_GAMEPAD_BUTTON_WEST};
+    if (input == 8) return {PadSource::kTrigger, SDL_GAMEPAD_AXIS_LEFT_TRIGGER};
+    if (input == 9) return {PadSource::kTrigger, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER};
+    return {PadSource::kButton, kButtons[input]};
+}
+
+/* Whether input `input` is held, and how far (0-255): a trigger past a
+   quarter of its travel, a button all the way. */
+bool Held(SDL_Gamepad* pad, int input, std::uint8_t* travel) {
+    PadSource source = g_pad_sources[input];
+    if (source.kind == PadSource::kUsual) source = UsualSource(input);
+    *travel = 0;
+    if (source.kind == PadSource::kButton) {
+        const bool down = SDL_GetGamepadButton(pad, SDL_GamepadButton(source.id));
+        *travel = down ? 255 : 0;
+        return down;
+    }
+    if (source.kind == PadSource::kTrigger) {
+        const int value = SDL_GetGamepadAxis(pad, SDL_GamepadAxis(source.id));
+        *travel = std::uint8_t(std::clamp(value, 0, 32767) >> 7);
+        return value > 8192;
+    }
+    return false;
+}
+
 /* One controller as a DualShock 2 reads. */
 Display::PadState ReadPad(SDL_Gamepad* pad) {
-    // SDL's buttons by position (south is the DualShock's cross) to
-    // DualShock 2 inputs.
-    static const std::pair<SDL_GamepadButton, int> kButtons[] = {
-        {SDL_GAMEPAD_BUTTON_BACK, 0}, {SDL_GAMEPAD_BUTTON_LEFT_STICK, 1}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, 2},
-        {SDL_GAMEPAD_BUTTON_START, 3}, {SDL_GAMEPAD_BUTTON_DPAD_UP, 4}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 5},
-        {SDL_GAMEPAD_BUTTON_DPAD_DOWN, 6}, {SDL_GAMEPAD_BUTTON_DPAD_LEFT, 7},
-        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 10}, {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 11},
-        {SDL_GAMEPAD_BUTTON_NORTH, 12}, {SDL_GAMEPAD_BUTTON_EAST, 13}, {SDL_GAMEPAD_BUTTON_SOUTH, 14},
-        {SDL_GAMEPAD_BUTTON_WEST, 15}};
     Display::PadState s;
-    for (const auto& [button, input] : kButtons)
-        if (SDL_GetGamepadButton(pad, button)) s.buttons |= std::uint16_t(1u << input);
-    // Triggers (0-32767) are L2 and R2: pressed past a quarter of their travel.
-    const int l2 = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
-    const int r2 = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
-    s.l2 = std::uint8_t(std::clamp(l2, 0, 32767) >> 7);
-    s.r2 = std::uint8_t(std::clamp(r2, 0, 32767) >> 7);
-    if (l2 > 8192) s.buttons |= 1u << 8;
-    if (r2 > 8192) s.buttons |= 1u << 9;
+    for (int input = 0; input < 16; ++input) {
+        std::uint8_t travel = 0;
+        if (Held(pad, input, &travel)) s.buttons |= std::uint16_t(1u << input);
+        if (input == 8) s.l2 = travel;
+        if (input == 9) s.r2 = travel;
+    }
     // Sticks: -32768-32767 to 0-255, down and right the larger, as the
     // DualShock's; a small dead zone reads as centred.
     static const SDL_GamepadAxis kAxes[4] = {SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY,
@@ -2042,6 +2075,25 @@ Display::PadState ReadPad(SDL_Gamepad* pad) {
     return s;
 }
 }  // namespace
+
+void VulkanDisplay::SetPadMapping(const std::vector<std::string>& sources) {
+    std::lock_guard<std::mutex> hold(pads_lock_);
+    for (int input = 0; input < 16; ++input) {
+        const std::string name = input < int(sources.size()) ? sources[input] : std::string();
+        PadSource& source = g_pad_sources[input];
+        source = PadSource{};
+        if (name.empty()) continue;
+        const SDL_GamepadButton button = SDL_GetGamepadButtonFromString(name.c_str());
+        const SDL_GamepadAxis axis = SDL_GetGamepadAxisFromString(name.c_str());
+        if (button != SDL_GAMEPAD_BUTTON_INVALID) {
+            source = {PadSource::kButton, button};
+        } else if (axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+            source = {PadSource::kTrigger, axis};
+        } else {
+            source = {PadSource::kNothing, 0};
+        }
+    }
+}
 
 bool VulkanDisplay::Pad(PadState* state) const {
     std::lock_guard<std::mutex> hold(pads_lock_);

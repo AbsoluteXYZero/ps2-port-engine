@@ -152,6 +152,12 @@ public:
     }
     /* The controllers SetTriggerEffects is for: none named, every one. */
     virtual void SetTriggerTargets(std::vector<std::uint32_t> ids) { (void)ids; }
+    /* The player's own buttons: for each DualShock 2 input in PadState's
+       order, the controller input that presses it, by SDL's gamepad name
+       ("a", "b", "x", "y" by position, "back", "start", "leftshoulder",
+       "dpup", ..., or "lefttrigger" / "righttrigger"); "" keeps the usual
+       one, an unknown name presses nothing. */
+    virtual void SetPadMapping(const std::vector<std::string>& sources) { (void)sources; }
     /* A controller's adaptive triggers (a DualSense's; others have none):
        off, a resistance from `start` (0-255 of the travel) of `force`
        (0-255), or a vibration from `start` of `force` at `frequency` (Hz),

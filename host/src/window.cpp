@@ -202,6 +202,14 @@ bool OpenWindow(const wchar_t* title, int width, int height) {
     if (g_display) {
         Note("window", "window: Vulkan on " + g_display->Describe());
         if (SettingOn("fullscreen")) g_display->SetFullscreen(true);
+        // The player's controller buttons (a launcher's Controls page):
+        // pad_<input>=<SDL gamepad name>, one a DualShock 2 input.
+        static const char* const kPadInputs[16] = {"select", "l3",    "r3",       "start",  "up",     "right",
+                                                   "down",   "left",  "l2",       "r2",     "l1",     "r1",
+                                                   "triangle", "circle", "cross", "square"};
+        std::vector<std::string> pad_sources;
+        for (const char* input : kPadInputs) pad_sources.push_back(Setting(std::string("pad_") + input));
+        g_display->SetPadMapping(pad_sources);
         ApplyCursorArt();
         g_display->SetPresentObserver([](std::uint64_t due_ns, std::uint64_t shown_ns, bool dropped) {
             // Shown on the display's own thread (its lane named so); dropped
