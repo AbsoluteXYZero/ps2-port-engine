@@ -583,8 +583,10 @@ void Gs::Touch(u32 bp, u32 bw, u32 psm, u32 x, u32 y, u32 w, u32 h, bool write) 
     (void)x;
     // Whole rows of pages: buffers are laid out a page (8 KB, 32 blocks) at a
     // time, rows of FBW pages, 32 to 128 pixels tall by format.
-    const u32 page_rows = (psm == PSMCT32 || psm == PSMCT24 || psm == PSMZ32 || psm == PSMZ24) ? 32
-                        : (psm == PSMT4) ? 128 : 64;
+    // T8H, T4HL and T4HH are laid out as CT32 (their bits in its top byte).
+    const bool layout32 = psm == PSMCT32 || psm == PSMCT24 || psm == PSMZ32 || psm == PSMZ24 || psm == PSMT8H ||
+                          psm == PSMT4HL || psm == PSMT4HH;
+    const u32 page_rows = layout32 ? 32 : (psm == PSMT4) ? 128 : 64;
     const u32 pages_wide = std::max(1u, (psm == PSMT8 || psm == PSMT4) ? bw / 2 : bw);
     const u32 rows = (y + h + page_rows - 1) / page_rows;
     const u32 begin = bp, end = bp + rows * pages_wide * 32;

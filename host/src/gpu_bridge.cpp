@@ -282,6 +282,10 @@ struct Bridge {
     // 256-byte block, which copy is current.
     enum : u8 { kSame = 0, kCpuNewer = 1, kGpuNewer = 2 };
     std::vector<u8> blocks = std::vector<u8>(16384, kSame);
+    // The blocks the image transfer in progress writes (marked the CPU's when
+    // it began): marked again when it is done (TransferDone).
+    u32 transfer_begin = 0, transfer_end = 0;
+    std::vector<u8> transfer_cover;     // which of them it writes (empty: all)
     u64 downloads = 0, uploads = 0;  // blocks copied GPU -> CPU, CPU -> GPU
     // Why blocks came back to the CPU (PS2HOST_GPU_LOG): 0 a texture decoded,
     // 1 the GS model reading, 2 the GS model writing.
@@ -598,6 +602,41 @@ void ApplyPatch(Bridge& b) {
     b.renderer->MemoryPatch(words.data(), masks.size());
     b.patched_words += masks.size();
     ++b.patches;
+}
+
+/* An image transfer into local memory done: its blocks were marked the CPU's
+   when it began, but its pixels arrive over many packets after that, and a
+   block sent to the GPU meanwhile (a write-back's or a texture's sync) went
+   back to "the same on both" with only the rows that had arrived. Every
+   block it wrote that both copies are said to share is the CPU's again, and
+   the images and textures there out of date. Dirge of Cerberus sends its
+   font, 512x896 PSMT8H into a Z24 buffer's top byte, in one transfer: the
+   rows after the first sync never reached the GPU, and every menu label and
+   HUD number drawn from them was missing. Blocks the GPU holds newer are the
+   patch's (ApplyPatch). */
+void TransferDone(Bridge& b) {
+    ApplyPatch(b);
+    const u32 from = b.transfer_begin;
+    const u32 begin = std::min(b.transfer_begin, 16384u), end = std::min(b.transfer_end, 16384u);
+    b.transfer_begin = b.transfer_end = 0;
+    if (begin >= end) return;
+    bool marked = false;
+    for (u32 i = begin; i < end; ++i) {
+        const bool written = b.transfer_cover.empty() || b.transfer_cover[i - from] != 0;
+        if (written && b.blocks[i] == Bridge::kSame) {
+            b.blocks[i] = Bridge::kCpuNewer;
+            marked = true;
+        }
+    }
+    b.transfer_cover.clear();
+    if (!marked) return;
+    ++g_mutations;
+    for (auto& [key, o] : b.owned) {
+        if (end <= o.begin || o.full_end <= begin) continue;
+        if (begin < o.end) MarkStale(o, 1, begin, end);
+        else o.stale_beyond = true;
+    }
+    b.InvalidateTextures(begin, end);
 }
 
 /* A target or depth buffer about to be drawn into or sampled: up to date with
@@ -2187,13 +2226,21 @@ bool StartGpuRenderer(std::string* error, GpuMode mode, bool show) {
         g.on_memory = [](u32 begin, u32 end, bool write) {
             g_bridge->cause = write ? 2 : 1;
             Sync(*g_bridge, begin, end, write);
+            if (write) {
+                g_bridge->transfer_begin = begin;
+                g_bridge->transfer_end = end;
+                g_bridge->transfer_cover.clear();
+            }
         };
         g.on_write = [](u32 begin, u32 end, const u8* cover) {
             g_bridge->cause = 2;
             SyncWrite(*g_bridge, begin, end, cover);
+            g_bridge->transfer_begin = begin;
+            g_bridge->transfer_end = end;
+            g_bridge->transfer_cover.assign(cover, cover + (end - begin));
         };
         g.on_clut_load = [](u64 tex0, u64 texa) { return LoadClut(*g_bridge, tex0, texa); };
-        g.on_transfer_done = [] { ApplyPatch(*g_bridge); };
+        g.on_transfer_done = [] { TransferDone(*g_bridge); };
     }
     if (show || bridge.primary) {
         // The window shows the GPU's picture: the displayed buffer read back
