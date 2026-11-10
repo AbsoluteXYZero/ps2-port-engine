@@ -1148,8 +1148,25 @@ bool ThreadSyscall(lifted::Context& c, s32 number, u64& result) {
         }
         case 0x2B: case -0x2B: {                     // RotateThreadReadyQueue(priority)
             if (s.current && s.current->priority == s32(a0) && !s.in_interrupt) {
-                MakeReady(*s.current);
-                GiveWay();
+                // What the host's loop would deliver between threads, here;
+                // then the switch only when another thread would run - the
+                // last of its priority rotated stays first, and a fiber round
+                // trip for nothing was a third of the EE's time in a game
+                // that waits by yielding (DoC's movie decoder).
+                while (DeliverIopReply()) {
+                }
+                DeliverPendingDmac();
+                bool other = false;
+                for (auto& [id, t] : s.threads)
+                    if (t.get() != s.current && t->state == State::Ready && !t->suspended &&
+                        t->priority <= s.current->priority) {
+                        other = true;
+                        break;
+                    }
+                if (other) {
+                    MakeReady(*s.current);
+                    GiveWay();
+                }
             }
             result = 0;
             return true;
