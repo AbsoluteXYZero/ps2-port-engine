@@ -199,6 +199,9 @@ public:
        `dir` as recent_<n>_shown_<count>.bmp, oldest first - with a capture:
        a glitch as the player saw it. */
     virtual void SaveRecentPictures(const std::string& dir) { (void)dir; }
+    /* The game frame the next pictures belong to: kept with each in the ring
+       (its file name), to tie a picture to the flight recorder's frame. */
+    virtual void SetFrameTag(std::uint64_t frame) { (void)frame; }
     /* The game's own mouse pointer: RGBA pixels (rows top-down), the point
        that clicks at (hot_x, hot_y); scaled with the window. Shown while
        ShowGameCursor(true) - otherwise the system's (hidden in fullscreen). */

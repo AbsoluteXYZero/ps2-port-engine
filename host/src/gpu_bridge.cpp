@@ -2212,6 +2212,7 @@ bool PresentFromInside(ps2gpu::Display& display, u32 fbp, u32 fbw, u32 psm, u64 
 
 void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
     NotePictureShown();
+    display.SetFrameTag(EeFrames());                        // (the picture ring's frame for each)
     u32 fbp = 0, fbw = 0, psm = 0;
     if (g_bridge && gs::TheGs().Displayed(&fbp, &fbw, &psm)) {
         NoteShown(fbp);                                     // (FieldBlendRow: fields alternating)
@@ -2221,7 +2222,9 @@ void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
         u32 w = 0, h = 0;
         // A stale target brought up to date once (Use reloads it from memory)
         // rather than the CPU's picture shown every frame.
-        if (found != g_bridge->owned.end() && found->second.stale) {
+        static const bool present_reload = !(std::getenv("PS2HOST_PRESENT_RELOAD") &&
+                                             std::getenv("PS2HOST_PRESENT_RELOAD")[0] == '0');
+        if (present_reload && found != g_bridge->owned.end() && found->second.stale) {
             Owned& o = found->second;
             flight::Event('Y', 1, fbp);                         // a stale target reloaded
             // PS2HOST_STALE_CHECK=1: the images over it the GPU holds newer,

@@ -562,10 +562,21 @@ void Gs::SetPrivileged(u32 address, u64 value) {
     if (disp_log && ((address & 0xFFFF) == 0x0070 || (address & 0xFFFF) == 0x0090)) {
         const u64 old = dispfb_[(address & 0xFFFF) == 0x0090 ? 1 : 0];
         if (old != value)
-            std::fprintf(stderr, "[disp] frame %llu DISPFB%d fbp %X fbw %u psm %u dby %u\n",
+            std::fprintf(stderr, "[disp] frame %llu DISPFB%d fbp %X fbw %u psm %u dbx %u dby %u\n",
                          (unsigned long long)EeFrames(), (address & 0xFFFF) == 0x0090 ? 2 : 1,
                          unsigned(Bits(value, 0, 9)), unsigned(Bits(value, 9, 6)), unsigned(Bits(value, 15, 5)),
-                         unsigned(Bits(value, 43, 11)));
+                         unsigned(Bits(value, 32, 11)), unsigned(Bits(value, 43, 11)));
+    }
+    // ...and of DISPLAY1/2: where on the screen, how much of the buffer.
+    if (disp_log && ((address & 0xFFFF) == 0x0080 || (address & 0xFFFF) == 0x00A0)) {
+        static u64 last[2] = {~0ull, ~0ull};
+        const int which = (address & 0xFFFF) == 0x00A0 ? 1 : 0;
+        if (last[which] != value)
+            std::fprintf(stderr, "[disp] frame %llu DISPLAY%d dx %u dy %u magh %u magv %u dw %u dh %u\n",
+                         (unsigned long long)EeFrames(), which + 1, unsigned(Bits(value, 0, 12)),
+                         unsigned(Bits(value, 12, 11)), unsigned(Bits(value, 23, 4)), unsigned(Bits(value, 27, 2)),
+                         unsigned(Bits(value, 32, 12)), unsigned(Bits(value, 44, 11)));
+        last[which] = value;
     }
     switch (address & 0xFFFF) {
         case 0x0000: pmode_ = value; break;

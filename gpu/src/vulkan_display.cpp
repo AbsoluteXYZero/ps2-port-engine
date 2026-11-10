@@ -212,6 +212,7 @@ public:
     void ShowGameCursor(bool on) override { cursor_wanted_.store(on); }
     void CaptureMouse(bool on) override { capture_wanted_.store(on); }
     void SaveRecentPictures(const std::string& dir) override;
+    void SetFrameTag(std::uint64_t frame) override { frame_tag_.store(frame); }
     void SetPresentObserver(PresentObserver observer) override {
         std::lock_guard<std::mutex> hold(paced_lock_);
         observer_ = std::move(observer);
@@ -365,12 +366,16 @@ private:
     VkImage recent_[kRecent] = {};
     VkDeviceMemory recent_memory_[kRecent] = {};
     std::uint64_t recent_frame_[kRecent] = {};
+    char recent_path_[kRecent] = {};
+    std::uint64_t recent_tag_[kRecent] = {};          // SetFrameTag's when recorded
+    std::atomic<std::uint64_t> frame_tag_{0};                 // 'p' paced, 'f' FinishPresent
+    std::uint32_t recent_size_[kRecent][2] = {};
     bool recent_made_ = false, recent_failed_ = false;
     int recent_next_ = 0, recent_count_ = 0;
     std::uint64_t recent_shown_ = 0;
     std::mutex recent_lock_;
     bool EnsureRecent();
-    void RecordRecent(VkCommandBuffer cmd, VkImage source, std::uint32_t width, std::uint32_t height);
+    void RecordRecent(VkCommandBuffer cmd, VkImage source, std::uint32_t width, std::uint32_t height, char path);
     // PresentImageRowsAt's blend: the two fields woven, a row of each in
     // turn, before they are halved into the picture.
     VkImage weave_image_ = VK_NULL_HANDLE;
@@ -1257,7 +1262,7 @@ bool VulkanDisplay::FinishPresent(std::uint32_t index, VkImage source, std::uint
     // Into the ring of the last pictures shown too: this path (a software
     // picture, a target shown directly) showed the junk after a skipped movie,
     // and the ring had kept only the paced path's pictures.
-    RecordRecent(cmd_, source, width, height);
+    RecordRecent(cmd_, source, width, height, 'f');
     vkCmdBlitImage(cmd_, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
     DrawOverlay(target);
@@ -1402,7 +1407,8 @@ bool VulkanDisplay::EnsureRecent() {
 
 /* The picture just copied for the window (`source`, in TRANSFER_SRC layout,
    width x height at the internal resolution) into the next ring slot. */
-void VulkanDisplay::RecordRecent(VkCommandBuffer cmd, VkImage source, std::uint32_t width, std::uint32_t height) {
+void VulkanDisplay::RecordRecent(VkCommandBuffer cmd, VkImage source, std::uint32_t width, std::uint32_t height,
+                                 char path) {
     std::lock_guard<std::mutex> hold(recent_lock_);
     if (!EnsureRecent()) return;
     const VkImage slot = recent_[recent_next_];
@@ -1419,6 +1425,10 @@ void VulkanDisplay::RecordRecent(VkCommandBuffer cmd, VkImage source, std::uint3
             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT);
     recent_frame_[recent_next_] = recent_shown_++;
+    recent_path_[recent_next_] = path;
+    recent_tag_[recent_next_] = frame_tag_.load();
+    recent_size_[recent_next_][0] = width;
+    recent_size_[recent_next_][1] = height;
     recent_next_ = (recent_next_ + 1) % kRecent;
     recent_count_ = std::min(recent_count_ + 1, kRecent);
 }
@@ -1477,7 +1487,9 @@ void VulkanDisplay::SaveRecentPictures(const std::string& dir) {
             vkQueueWaitIdle(queue_);
         }
         char name[64];
-        std::snprintf(name, sizeof name, "/recent_%03d_shown_%llu.bmp", n, (unsigned long long)recent_frame_[i]);
+        std::snprintf(name, sizeof name, "/recent_%03d_frame_%llu_shown_%llu_%c_%ux%u.bmp", n,
+                      (unsigned long long)recent_tag_[i], (unsigned long long)recent_frame_[i],
+                      recent_path_[i], unsigned(recent_size_[i][0]), unsigned(recent_size_[i][1]));
         if (std::FILE* f = std::fopen((dir + name).c_str(), "wb")) {
             // A 32-bit BMP, rows top-down (negative height), BGRA as the image has it.
             const std::uint32_t file_size = 54 + std::uint32_t(bytes), data_offset = 54, info_size = 40;
@@ -1647,7 +1659,7 @@ bool VulkanDisplay::PresentImageRowsAt(std::uint64_t image, int layout, std::uin
     Barrier(p.copy, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, kept, VK_ACCESS_TRANSFER_READ_BIT,
             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-    RecordRecent(p.copy, p.image, width, height);          // into the ring of the last pictures shown
+    RecordRecent(p.copy, p.image, width, height, 'p');          // into the ring of the last pictures shown
     // PS2HOST_SHOWN_DUMP=<folder>: each picture as it goes to the window,
     // after this copy, saved as shown_<n>.bmp - to check what the player
     // sees rather than what local memory holds. Slow (it waits for the GPU).
