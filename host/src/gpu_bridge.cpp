@@ -533,6 +533,28 @@ void Sync(Bridge& b, u32 begin, u32 end, bool write, const Owned* except = nullp
     if (write && begin < end) b.InvalidateTextures(begin, end);
 }
 
+/* An image transfer about to read blocks [begin, end) (Gs::on_read): the GPU's
+   images over the blocks it reads written back, and only those blocks
+   brought to the CPU - not every block between its first and last row. */
+void SyncRead(Bridge& b, u32 begin, u32 end, const u8* cover) {
+    ++g_mutations;
+    ApplyPatch(b);
+    u32 first = end, last = begin;          // the blocks read
+    for (u32 i = begin; i < end; ++i)
+        if (cover[i - begin]) {
+            first = std::min(first, i);
+            last = i + 1;
+        }
+    if (first >= last) return;
+    for (auto& [key, o] : b.owned)
+        if (o.gpu_newer && o.dirty_begin < last && first < o.dirty_end) WriteBack(b, o);
+    // One read, first block to last: each read is a round trip to the GPU
+    // (the blocks one by one cost ~20 a read: 620 waits a second, slower).
+    Timed timed(Section::GpuSync);
+    const TimelineStep step("sync: memory for the CPU");
+    Coherent(b, first, last, false);
+}
+
 /* An image transfer about to write blocks [begin, end) (Gs::on_write): the
    blocks it writes in part come back from the GPU first, those it writes
    whole need nothing of what was there - a read-back waits for all the GPU
@@ -2278,6 +2300,10 @@ bool StartGpuRenderer(std::string* error, GpuMode mode, bool show) {
             g_bridge->transfer_begin = begin;
             g_bridge->transfer_end = end;
             g_bridge->transfer_cover.assign(cover, cover + (end - begin));
+        };
+        g.on_read = [](u32 begin, u32 end, const u8* cover) {
+            g_bridge->cause = 1;
+            SyncRead(*g_bridge, begin, end, cover);
         };
         g.on_clut_load = [](u64 tex0, u64 texa) { return LoadClut(*g_bridge, tex0, texa); };
         g.on_transfer_done = [] { TransferDone(*g_bridge); };

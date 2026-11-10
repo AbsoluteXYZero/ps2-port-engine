@@ -605,7 +605,13 @@ void Gs::Touch(u32 bp, u32 bw, u32 psm, u32 x, u32 y, u32 w, u32 h, bool write) 
         case PSMT4: cw = 32; ch = 16; break;
         default: break;
     }
-    if (!write || !on_write || !cw || !bw || x + w > bw * 64 || end > 16384 || end <= begin) {
+    // A width of 0 (Dirge of Cerberus' 16x16 CT24 uploads into blocks the GPU
+    // drew, ~2 a frame) addresses as the GS model writes it: the rectangle
+    // within a page's width is as wide a buffer's. Before, each such upload
+    // brought its blocks back from the GPU, waiting for all queued (6.6 ms).
+    const u32 width_pages = std::max(1u, bw);
+    const bool covered = write ? bool(on_write) : bool(on_read);
+    if (!covered || !cw || x + w > width_pages * 64 || end > 16384 || end <= begin) {
         on_memory(begin, end, write);
         return;
     }
@@ -618,10 +624,19 @@ void Gs::Touch(u32 bp, u32 bw, u32 psm, u32 x, u32 y, u32 w, u32 h, bool write) 
                 on_memory(begin, end, write);
                 return;
             }
-            const bool whole = cx >= x && cx + cw <= x + w && cy >= y && cy + ch <= y + h;
+            // A 24-bit write keeps each pixel's top byte: never a whole block.
+            const bool keeps_top = psm == PSMCT24 || psm == PSMZ24;
+            const bool whole = !keeps_top && cx >= x && cx + cw <= x + w && cy >= y && cy + ch <= y + h;
             u8& c = cover[block - begin];
             c = std::max<u8>(c, whole ? 2 : 1);
         }
+    // Read: only the blocks the rectangle reads come back from the GPU - a
+    // 16x16 depth read (Dirge of Cerberus' lens flare test, ~30 a second)
+    // brought every block between its first and last row, up to 640 KB.
+    if (!write) {
+        on_read(begin, end, cover.data());
+        return;
+    }
     on_write(begin, end, cover.data());
 }
 

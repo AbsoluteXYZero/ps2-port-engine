@@ -171,6 +171,9 @@ public:
        part, 2 written whole. A block written whole needs nothing of what was
        there before. */
     std::function<void(u32 begin, u32 end, const u8* cover)> on_write;
+    /* An image transfer about to read blocks [begin, end), when set (else
+       on_memory): cover[i] nonzero for the blocks its rectangle reads. */
+    std::function<void(u32 begin, u32 end, const u8* cover)> on_read;
     /* --gpu: a CLUT load (TEX0 with its CLD, and TEXA) about to happen; true
        if the second renderer made it from its own copy of local memory - the
        model's CLUT then keeps its old entries for those (on_memory is not

@@ -620,6 +620,7 @@ private:
     std::unordered_map<std::uint64_t, Texture> replacements_;
     VkDeviceSize replacement_bytes_ = 0;
     std::uint64_t frame_ = 0;
+    int batches_since_handover_ = 0;      // PS2HOST_GPU_HANDOVER
     static constexpr VkDeviceSize kReplacementBudget = VkDeviceSize(1536) << 20;
     void EvictReplacements();
     void DestroyTexture(Texture texture);
@@ -3178,6 +3179,17 @@ void VulkanGsRenderer::Flush() {
         });
     }
     pending_.clear();
+    // PS2HOST_GPU_HANDOVER=N: every N batches, what is recorded goes to the
+    // GPU (without waiting), so it works while the CPU records the rest - a
+    // read-back mid frame then waits for a tail, not the whole frame so far.
+    static const int handover_every = [] {
+        const char* text = std::getenv("PS2HOST_GPU_HANDOVER");
+        return text ? std::atoi(text) : 0;
+    }();
+    if (handover_every > 0 && ++batches_since_handover_ >= handover_every) {
+        batches_since_handover_ = 0;
+        g_.Flush();
+    }
 }
 
 bool VulkanGsRenderer::ReadDepth(std::uint32_t zbp, std::uint32_t width, std::uint32_t height,
