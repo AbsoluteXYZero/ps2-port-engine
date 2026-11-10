@@ -28,6 +28,8 @@
  *       X context offset   the GS took an XYOFFSET (context 1 or 2; x | y << 16, in pixels)
  *       K who|call arg     a thread kernel call: the caller's thread (0xFF an interrupt) << 16 | the
  *                          syscall number (16 bits, negative for i-calls), its first argument
+ *       k who|call count   the K event before it came `count` more times (same call, same
+ *                          argument; other events may be between): one line for a spin
  *       S sema state       a semaphore: signal raised the count to state; 0x40000000|thread
  *                          given to that waiting thread; WaitSema 0x20000000|count left
  *                          (taken at once), 0x80000000|thread (that thread blocks)
@@ -42,11 +44,20 @@
 #ifndef PS2HOST_FLIGHT_H
 #define PS2HOST_FLIGHT_H
 
+#include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace ps2host::flight {
 
 bool On();
+/* --flight-ring (on in a player's run): the same lines for the last `frames`
+   frames only, kept in memory, so what led up to a bug is there when it
+   happens. SaveRing writes them (to `path`, or the ring's own file when
+   empty): at the run's end and with each F12 capture. No-op with
+   PS2HOST_FLIGHT, which records every frame to its file already. */
+void StartRing(const std::string& path, std::size_t frames);
+bool SaveRing(const std::string& path = std::string());
 void Event(char kind, std::uint32_t a = 0, std::uint32_t b = 0);
 void Frame(std::uint64_t frame);
 

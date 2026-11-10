@@ -144,6 +144,8 @@ struct Options {
     bool vif1_sync = false;        /* --vif1-sync: VIF1 on the EE's thread in real time too */
     bool fast_disc = false;        /* --fast-disc: disc reads without the drive's time (FastDisc) */
     std::string vu_record;         /* --vu-record: the microprograms run, for vurecomp.py */
+    std::string vu_record_missing; /* --vu-record-missing: only those without compiled code */
+    std::string flight_ring;       /* --flight-ring: the last 60 s of flight lines, written here */
     bool vu_interpret = false;     /* --vu-interpret: no compiled microprograms */
     bool vu_exact = false;         /* --vu-exact: VU1's exact flags even where the game defaults to fast */
     bool vu_fast = false;          /* --vu-fast: VU1 programs without MAC/STATUS readers skip those flags */

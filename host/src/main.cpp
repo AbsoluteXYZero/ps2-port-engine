@@ -139,8 +139,15 @@ std::vector<std::string> PlayArguments(const char* self) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a run ended by force loses nothing
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::fprintf(stderr, "[port] disc %s\n", disc.c_str());
+    // The microprograms play reaches that have no compiled code, beside the
+    // executable: the next build (port.py) compiles them.
+    const std::string vu_missing = (here / "vu_programs_found.txt").string();
+    // The flight recorder's last 60 s, written when the game closes (and into
+    // each F12 capture): a bug's lead-up is there without a second run.
+    const std::string flight_ring = (here / "flight_last.txt").string();
     return {self, "--disc", disc, "--memcard", (here / "memcard").string(), "--window", "--gpu",
-            "--audio", "--timeout", "315360000"};     // ten years
+            "--audio", "--timeout", "315360000",     // ten years
+            "--vu-record-missing", vu_missing, "--flight-ring", flight_ring};
 #else
     return {self};
 #endif

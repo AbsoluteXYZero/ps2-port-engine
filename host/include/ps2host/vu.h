@@ -108,6 +108,11 @@ public:
     /* --vu-record: each program a run starts, and the code reachable from
        where it starts, to `path` (engine/tools/vurecomp.py compiles them). */
     static void RecordPrograms(const std::string& path);
+    /* --vu-record-missing (a player's run): only the programs a run starts
+       that have no compiled code, each once while instruction memory is
+       unchanged - cheap enough to leave on in play. The next build compiles
+       them (port.py adds the file to the manifest). */
+    static void RecordMissing(const std::string& path);
     /* --vu-snapshot: from frame `from` on, `count` VU1 runs as they start -
        where, the registers and flags, both memories - to `path`, for
        --vu-bench. SnapshotFrame: the frame now (devices.cpp). */
@@ -149,6 +154,10 @@ private:
         bool fast = false;
     };
     std::vector<Entered> entered_;
+    // --vu-record-missing: the instruction memory generation at which each
+    // pair address was last recorded (one record a program and generation).
+    std::vector<u64> recorded_at_;
+    void RecordMissingAt(int unit, u32 pc);
 
     // Compiled code: the vector registers that may hold fields the model's
     // Clean would change (bit r for VF r) - loaded so, or not known; the FMAC

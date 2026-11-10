@@ -257,7 +257,9 @@ def generate(game) -> str:
                       overlays_source(game, out, in_overlay))
     print("dispatch table: %d translated functions, %d found at run time, %d without a "
           "translation" % (len(addresses), len(discovered), len(untranslated)))
-    # The microprograms runs recorded (--vu-record), compiled ahead of time.
+    # The microprograms runs recorded (--vu-record), compiled ahead of time,
+    # with those play found without compiled code (--vu-record-missing).
+    merge_found_vu_programs(game)
     vurecomp.main(["--manifest", vu_manifest_path(game), "--out-dir", out])
     return out
 
@@ -265,6 +267,31 @@ def generate(game) -> str:
 def vu_manifest_path(game) -> str:
     """Where runs record the microprograms they start (--vu-record): game-derived, in build/."""
     return game.path(os.path.join(game.build, "vu_programs.txt"))
+
+
+def merge_found_vu_programs(game) -> None:
+    """Add the programs a player's runs found without compiled code
+    (vu_programs_found.txt beside the executable) to the manifest, each line once."""
+    found = game.path(os.path.join(game.build, "port", "cmake", "vu_programs_found.txt"))
+    if not os.path.exists(found):
+        return
+    manifest = vu_manifest_path(game)
+    known = set()
+    if os.path.exists(manifest):
+        with open(manifest, encoding="utf-8") as handle:
+            known = set(line.strip() for line in handle)
+    added = []
+    with open(found, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if line and line not in known:
+                known.add(line)
+                added.append(line)
+    if added:
+        with open(manifest, "a", encoding="utf-8", newline="\n") as handle:
+            for line in added:
+                handle.write(line + "\n")
+        print("vu programs: %d found in play added to the manifest" % len(added))
 
 
 def _overlay_hash(data: bytes) -> int:

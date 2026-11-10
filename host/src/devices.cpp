@@ -676,6 +676,7 @@ void FinishCapture(u64 frame) {
                         "PS2HOST_REPLAY_SCALE, PS2HOST_REPLAY_STOP_PRIM)\n");
         std::fclose(f);
     }
+    flight::SaveRing(g_capture_dir + "/flight.txt");     // what led up to it, when the ring is on
     std::fprintf(stderr, "[capture] saved %s\n", g_capture_dir.c_str());
     g_capture_frame = -1;
 }

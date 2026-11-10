@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "ps2host/disc.h"
+#include "ps2host/flight.h"
 #include "ps2host/gs.h"
 #include "ps2host/iop_vm.h"
 #include "ps2host/vif.h"
@@ -761,6 +762,8 @@ int Run(const Options& options) {
         else StartSampler();
     }
     if (!options.vu_record.empty()) Vu::RecordPrograms(options.vu_record);
+    else if (!options.vu_record_missing.empty()) Vu::RecordMissing(options.vu_record_missing);
+    if (!options.flight_ring.empty()) flight::StartRing(options.flight_ring, 3600);    // 60 s
     if (!options.memcard.empty()) mc2::SetCardDirectory(options.memcard);
     if (options.vu_interpret) Vu1().use_compiled = Vu0().use_compiled = false;
     Vu1().fast = options.vu_fast || (g_vu_fast_default && !options.vu_exact && SettingOn("vu_fast", true));
@@ -852,6 +855,7 @@ int Run(const Options& options) {
         if (outcome.empty()) outcome = "stopped: " + missing.what;
     }
     timeline::Finish();
+    flight::SaveRing();             // the last frames, when the ring is on
     Report(options, outcome);
     return code;
 }
@@ -912,6 +916,8 @@ int Main(int argc, char** argv) {
             options.sample_from = std::stoll(argv[++i]);
         }
         else if (arg == "--vu-record" && i + 1 < argc) options.vu_record = argv[++i];
+        else if (arg == "--vu-record-missing" && i + 1 < argc) options.vu_record_missing = argv[++i];
+        else if (arg == "--flight-ring" && i + 1 < argc) options.flight_ring = argv[++i];
         else if (arg == "--vu-interpret") options.vu_interpret = true;
         else if (arg == "--vu-fast") options.vu_fast = true;
         else if (arg == "--vu-exact") options.vu_exact = true;

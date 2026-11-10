@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <map>
+#include <mutex>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -187,6 +188,8 @@ bool Holds(const Vu::Span& micro, const Vu::u32* code) {
 // ---------------------------------------------------------------- recording (--vu-record)
 
 std::FILE* g_record = nullptr;
+// --vu-record-missing: only programs without compiled code (RecordMissingAt).
+bool g_record_missing = false;
 
 /* PS2HOST_VU_BY_BLOCK (--vu-bench): the time, entries and pairs of each
    compiled block, by its program's entry and its address. */
@@ -265,6 +268,9 @@ void RecordProgram(const Vu::Span& micro, int unit, Vu::u32 entry) {
         std::snprintf(text, sizeof text, "%s%X,%X", starts ? "" : ",", unsigned(lower), unsigned(upper));
         line += text;
     }
+    // VU0 runs on the EE's thread, VU1 on the VIF1 worker: one writer at a time.
+    static std::mutex writing;
+    std::lock_guard<std::mutex> lock(writing);
     if (!Recorded().insert(std::hash<std::string>{}(line)).second) return;
     std::fprintf(g_record, "%s\n", line.c_str());
     std::fflush(g_record);
@@ -279,6 +285,19 @@ void RegisterVuProgram(const VuCompiled* program) {
 void Vu::RecordPrograms(const std::string& path) {
     g_record = std::fopen(path.c_str(), "a");
     if (!g_record) std::fprintf(stderr, "vu: cannot write %s\n", path.c_str());
+}
+
+void Vu::RecordMissing(const std::string& path) {
+    RecordPrograms(path);
+    g_record_missing = g_record != nullptr;
+}
+
+void Vu::RecordMissingAt(int unit, u32 pc) {
+    const u32 slot = pc / 8;
+    if (slot >= recorded_at_.size()) recorded_at_.assign(micro.size() / 8, 0);
+    if (recorded_at_[slot] == micro_generation_) return;
+    recorded_at_[slot] = micro_generation_;
+    RecordProgram(micro, unit, pc);
 }
 
 bool Vu::SameState(const Vu& o, bool flags) const {
@@ -899,7 +918,7 @@ Vu::u64 Vu::Run(u32 pc, u64 limit) {
     const int unit = data_mask_ == 0x3FF ? 1 : 0;
     pc &= u32(micro.size() - 1) & ~7u;
     ++start_counts_[pc / 8];
-    if (g_record) RecordProgram(micro, unit, pc);
+    if (g_record && !g_record_missing) RecordProgram(micro, unit, pc);
     if (unit == 1 && g_snapshotting.load(std::memory_order_relaxed) && g_snapshots_left) {
         Snapshot s{};
         s.pc = pc;
@@ -945,7 +964,8 @@ bool Vu::RunCompiled(VuRunState& state, u64 limit) {
         } else {
             const auto found = Compiled().find(std::uint64_t(unit) << 32 | state.pc);
             if (found == Compiled().end()) {
-                if (g_record && ran) RecordProgram(micro, unit, state.pc);
+                if (g_record_missing) RecordMissingAt(unit, state.pc);
+                else if (g_record && ran) RecordProgram(micro, unit, state.pc);
                 break;
             }
             for (const VuCompiled* candidate : found->second) {
@@ -960,6 +980,7 @@ bool Vu::RunCompiled(VuRunState& state, u64 limit) {
             }
             if (!program) {
                 ++compiled_stale_;
+                if (g_record_missing) RecordMissingAt(unit, state.pc);
                 break;
             }
             blocks = &BlockTable(program, micro.size() / 8, fast);
@@ -1087,7 +1108,7 @@ void Vu::Interpret(VuRunState& state, u64 limit) {
             // Where a jump to a register's address goes is a program of its own
             // (one recorded, and compiled, from there); compiled code, if any
             // starts here, goes on.
-            if (g_record && by_register) RecordProgram(micro, unit, pc);
+            if (g_record && !g_record_missing && by_register) RecordProgram(micro, unit, pc);
             state.pc = pc;
             state.count = count;
             state.delayed = delayed;
