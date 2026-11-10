@@ -168,6 +168,9 @@ struct Owned {
     bool rect_dirty = false;
     u64 reloads[4] = {};            // reloads, by why
     u64 drawn_serial = 0;           // when the GPU last drew into it (Bridge::serial)
+    // ...and last drew into its words' top byte: what a T8H, T4HL or T4HH
+    // texture over it reads (a CT32 draw with the alpha byte masked leaves it).
+    u64 top_drawn_serial = 0;
     u64 checked = 0;                // Bridge::newer_epoch when Use last looked at the others
 };
 
@@ -779,7 +782,7 @@ Pages PagesOf(const Owned& o, u32 x0, u32 x1, u32 y0, u32 y1) {
 
 /* After the GPU drew into `o`, pixels [x0, x1) x [y0, y1): memory and the
    other images over those blocks are behind. */
-void Drew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0) {
+void Drew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0, bool top_byte = true) {
     const u32 shift = Is16(o.psm) ? 6 : 5, fbw = std::max(1u, o.fbw), row_blocks = fbw * 32;    // a page's rows: 64 or 32
     y1 = std::min(std::max(y1, y0 + 1), o.height);
     y0 = std::min(y0, y1 - 1);
@@ -797,6 +800,7 @@ void Drew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0) {
         o.x1 = std::max(o.x1, std::min(x1, o.width));
         o.y1 = std::max(o.y1, y1);
         o.drawn_serial = ++b.serial;
+        if (top_byte) o.top_drawn_serial = o.drawn_serial;
         return;
     }
     const u32 db = o.begin + r[2] * row_blocks;
@@ -814,6 +818,7 @@ void Drew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0) {
     std::memcpy(o.rect, r, sizeof r);
     o.rect_dirty = true;
     o.drawn_serial = ++b.serial;    // textures over it decoded before this are out of date
+    if (top_byte) o.top_drawn_serial = o.drawn_serial;
     if (inside) return;
     ++g_mutations;
     ++b.newer_epoch;
@@ -1042,8 +1047,17 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
             if (o.begin < t.end && t.begin < o.full_end) t.over.push_back(&o);
         t.owned_seen = b.owned.size();
     }
-    for (const Owned* o : t.over)
-        if (o->drawn_serial > t.decoded_serial && o->begin < t.end && t.begin < o->drawn_end) t.valid = false;
+    // A texture of the top byte alone (T8H, T4HL, T4HH: laid out as CT32)
+    // goes out of date only by draws that wrote that byte: Dirge of
+    // Cerberus' screen effect samples the screen's alpha as T4HH between
+    // strips drawn with the alpha masked - 339 decodes of 512x512 a frame.
+    // (PS2HOST_GPU_TOP_BYTE=0: every draw counts, as before - to compare.)
+    static const bool top_rule = !(std::getenv("PS2HOST_GPU_TOP_BYTE") && std::getenv("PS2HOST_GPU_TOP_BYTE")[0] == '0');
+    const bool top_only = top_rule && (psm == gs::PSMT8H || psm == gs::PSMT4HL || psm == gs::PSMT4HH);
+    for (const Owned* o : t.over) {
+        const u64 drawn = top_only ? o->top_drawn_serial : o->drawn_serial;
+        if (drawn > t.decoded_serial && o->begin < t.end && t.begin < o->drawn_end) t.valid = false;
+    }
     // A texture pack (texture_pack.h), for textures from memory - not ones the
     // GPU drew, as PCSX2 replaces none of those. Turned on or off (Tab):
     // every texture comes back once, replaced or as the game has it.
@@ -1677,6 +1691,7 @@ void OnDraw(const gs::Gs::DrawCall& call) {
         Owned* depth = nullptr;
         Owned* source = nullptr;    // a target sampled as the texture: fast only while it is not stale
         bool draws_colour = false;
+        bool colour_top = true, depth_top = true;   // Drew's top_byte for each
         u32 y_offset = 0, t_offset = 0, th = 1;     // Containing's: the target's rows, the texture's
         u64 last_draw = ~0ull;      // g_draws after the last draw of this state
     };
@@ -1705,8 +1720,8 @@ void OnDraw(const gs::Gs::DrawCall& call) {
             DrawOn(s, st, v, n);
         }
         fast.last_draw = g_draws;
-        if (fast.draws_colour) Drew(s, *fast.target, x0, x1, y1, y0);
-        if (fast.depth) Drew(s, *fast.depth, x0, x1, y1, y0);
+        if (fast.draws_colour) Drew(s, *fast.target, x0, x1, y1, y0, fast.colour_top);
+        if (fast.depth) Drew(s, *fast.depth, x0, x1, y1, y0, fast.depth_top);
         return;
     }
     fast.valid = false;
@@ -1963,8 +1978,15 @@ void OnDraw(const gs::Gs::DrawCall& call) {
         // FBMSK over every bit the format stores: the colour is not written.
         const u32 stored = state.psm == gs::PSMCT24 ? 0xFFFFFFu : Is16(state.psm) ? 0x80F8F8F8u : 0xFFFFFFFFu;
         const bool draws_colour = (state.fbmsk & stored) != stored;
-        if (draws_colour) Drew(s, *target, x0, x1, y1, y0);
-        if (depth && state.depth_write) Drew(s, *depth, x0, x1, y1, y0);
+        // Whether it can change the words' top byte (a top-byte texture's
+        // texels): a 32-bit colour write with that byte not all masked, a
+        // Z32 depth write; 16-bit formats counted as doing so.
+        const bool colour_top = state.psm == gs::PSMCT24 ? false
+                              : Is16(state.psm)          ? true
+                                                         : (state.fbmsk & 0xFF000000u) != 0xFF000000u;
+        const bool depth_top = depth && depth->psm != gs::PSMZ24;
+        if (draws_colour) Drew(s, *target, x0, x1, y1, y0, colour_top);
+        if (depth && state.depth_write) Drew(s, *depth, x0, x1, y1, y0, depth_top);
         // The next primitive may take the fast path - unless this one's
         // texture is a target, lies over what it draws (each primitive
         // makes it stale), or its Z goes in as colour.
@@ -1996,6 +2018,8 @@ void OnDraw(const gs::Gs::DrawCall& call) {
             fast.depth = depth && state.depth_write ? depth : nullptr;
             fast.source = state.texture_target ? tex_source : nullptr;
             fast.draws_colour = draws_colour;
+            fast.colour_top = colour_top;
+            fast.depth_top = depth_top;
             fast.y_offset = y_offset;
             fast.t_offset = t_offset;
             fast.th = th;

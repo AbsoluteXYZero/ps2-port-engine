@@ -3179,12 +3179,14 @@ void VulkanGsRenderer::Flush() {
         });
     }
     pending_.clear();
-    // PS2HOST_GPU_HANDOVER=N: every N batches, what is recorded goes to the
-    // GPU (without waiting), so it works while the CPU records the rest - a
-    // read-back mid frame then waits for a tail, not the whole frame so far.
+    // Every 128 batches (PS2HOST_GPU_HANDOVER=N, 0 off), what is recorded goes
+    // to the GPU (without waiting), so it works while the CPU records the
+    // rest - a read-back mid frame then waits for a tail, not the whole frame
+    // so far. Dirge of Cerberus' lens flare reads depth twice a frame: its
+    // level 1 rooftop ran its main loop 29.9 -> 47.9 times a second (60 full).
     static const int handover_every = [] {
         const char* text = std::getenv("PS2HOST_GPU_HANDOVER");
-        return text ? std::atoi(text) : 0;
+        return text ? std::atoi(text) : 128;
     }();
     if (handover_every > 0 && ++batches_since_handover_ >= handover_every) {
         batches_since_handover_ = 0;

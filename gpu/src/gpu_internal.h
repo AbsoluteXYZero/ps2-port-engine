@@ -102,7 +102,7 @@ public:
     }
     /* Counts command buffers begun: what was set in one is not in the next. */
     std::uint64_t recording_id() const { return recordings_; }
-    static constexpr int kSlots = 3;
+    static constexpr int kSlots = 8;
     /* The command buffer recording goes into (or will). */
     int slot() const { return current_; }
     /* Records with `record`, submits, and waits for it to finish. */
