@@ -410,7 +410,20 @@ void Coherent(Bridge& b, u32 begin, u32 end, bool to_gpu) {
 
 /* `o` stale for `why`, in the rows over blocks [b0, b1) (all of it, past its
    blocks or by default). */
+/* PS2HOST_RELOAD_LOG=<fbp hex>: each time the colour image at that page goes
+   stale (why: 1 the CPU wrote memory, 2 another image drew over it, 3
+   another's write-back) and each reload of it, with the frame. */
+bool ReloadLogged(u32 fbp) {
+    static const long long watched = std::getenv("PS2HOST_RELOAD_LOG")
+                                         ? std::strtoll(std::getenv("PS2HOST_RELOAD_LOG"), nullptr, 16) : -1;
+    return watched >= 0 && u32(watched) == fbp;
+}
+
 void MarkStale(Owned& o, int why, u32 b0 = 0, u32 b1 = ~0u, const Pages* pages = nullptr, bool by16 = false) {
+    if (!o.depth && ReloadLogged(o.fbp))
+        std::fprintf(stderr, "[reload-log] %llu stale %X/%u/%02X why %d blocks %X-%X%s gpu_newer %d\n",
+                     (unsigned long long)EeFrames(), unsigned(o.fbp), unsigned(o.fbw), unsigned(o.psm), why,
+                     unsigned(b0), unsigned(b1), pages ? " (pages)" : "", int(o.gpu_newer));
     ++g_mutations;
     if (pages) {
         o.stale_pages |= *pages;
@@ -714,6 +727,11 @@ Owned& Use(Bridge& b, u32 fbp, u32 fbw, u32 psm, bool depth, u32 width, u32 heig
     for (auto& [key, other] : b.owned)
         if (&other != &o && other.gpu_newer && other.dirty_begin < o.end && o.begin < other.dirty_end) {
             const u32 b0 = other.dirty_begin, b1 = other.dirty_end;
+            if (!o.depth && ReloadLogged(o.fbp))
+                std::fprintf(stderr, "[reload-log] %llu   by write-back of %s %X/%u/%02X dirty %X-%X serial %llu (this %llu)\n",
+                             (unsigned long long)EeFrames(), other.depth ? "Z" : "C", unsigned(other.fbp),
+                             unsigned(other.fbw), unsigned(other.psm), unsigned(b0), unsigned(b1),
+                             (unsigned long long)other.drawn_serial, (unsigned long long)o.drawn_serial);
             WriteBack(b, other);
             MarkStale(o, 3, b0, b1, nullptr, Is16(other.psm));
         }
@@ -728,6 +746,10 @@ Owned& Use(Bridge& b, u32 fbp, u32 fbw, u32 psm, bool depth, u32 width, u32 heig
         ++b.reloads;
         Coherent(b, o.begin, o.full_end, true);
         const u32 r0 = std::min(o.stale_row0, o.height), r1 = std::min(o.stale_row1, o.height);
+        if (!depth && ReloadLogged(o.fbp))
+            std::fprintf(stderr, "[reload-log] %llu reload %X/%u/%02X why %d rows %u-%u of %u, keeps colour %d\n",
+                         (unsigned long long)EeFrames(), unsigned(o.fbp), unsigned(o.fbw), unsigned(o.psm), o.why,
+                         unsigned(r0), unsigned(r1), unsigned(o.height), int(o.by16 && !Is16(o.psm)));
         if (gs::TheGs().trace)   // in a capture's trace: an image brought back from memory, and why (Owned::why)
             std::fprintf(gs::TheGs().trace_out, "[gpu] reload %s %X/%u/%02X why %d rows %u-%u\n", depth ? "Z" : "C",
                          unsigned(o.fbp), unsigned(o.fbw), unsigned(o.psm), o.why, unsigned(r0), unsigned(r1));

@@ -578,6 +578,20 @@ void Gs::SetPrivileged(u32 address, u64 value) {
                          unsigned(Bits(value, 32, 12)), unsigned(Bits(value, 44, 11)));
         last[which] = value;
     }
+    // PS2HOST_CAPTURE_ON_DISPFB=<fbp hex>: a capture (as F12) the first time
+    // the display switches to that page - a transition's frames, wherever
+    // real time puts them.
+    // (<fbp hex>@<frame>: not before that frame.)
+    static const char* const capture_text = std::getenv("PS2HOST_CAPTURE_ON_DISPFB");
+    static const long long capture_fbp = capture_text ? std::strtoll(capture_text, nullptr, 16) : -1;
+    static const unsigned long long capture_after =
+        capture_text && std::strchr(capture_text, '@') ? std::strtoull(std::strchr(capture_text, '@') + 1, nullptr, 10) : 0;
+    static bool capture_done = false;
+    if (capture_fbp >= 0 && !capture_done && ((address & 0xFFFF) == 0x0070 || (address & 0xFFFF) == 0x0090) &&
+        Bits(value, 0, 9) == u64(capture_fbp) && EeFrames() >= capture_after) {
+        capture_done = true;
+        RequestCapture();
+    }
     switch (address & 0xFFFF) {
         case 0x0000: pmode_ = value; break;
         case 0x0020: smode2_ = value; break;
