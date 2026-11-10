@@ -26,6 +26,8 @@ EVENT_NAMES = {
     "G": "gs finish",
     "V": "worker begins",
     "W": "worker ends",
+    "P": "gs display reg",
+    "X": "xyoffset",
 }
 
 
@@ -70,7 +72,7 @@ def main() -> None:
     parser.add_argument("functions", nargs="*")
     parser.add_argument("--from", dest="first", type=int, default=0)
     parser.add_argument("--to", dest="last", type=int, default=1 << 62)
-    parser.add_argument("--kinds", default="IDRAHTGVW")
+    parser.add_argument("--kinds", default="IDRAHTGVWPX")
     parser.add_argument("--count", type=int, default=25)
     args = parser.parse_args()
     functions = [int(f, 16) for f in args.functions]

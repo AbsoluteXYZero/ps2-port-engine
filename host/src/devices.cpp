@@ -921,6 +921,7 @@ void InstallDevices() {
     for (u32 reg : {0x12000000u, 0x12000020u, 0x12000070u, 0x12000080u, 0x12000090u, 0x120000A0u, 0x120000E0u}) {
         for (u32 half : {0u, 4u}) {
             GuestMemory().OnWrite(reg + half, [reg](u32, u64) {
+                flight::Event('P', reg & 0xFFFF, u32(GuestMemory().Read(reg, 8)));
                 GsPrivileged(reg, GuestMemory().Read(reg, 8));
             });
         }
@@ -957,6 +958,29 @@ void InstallDevices() {
     };
     m.OnWrite(kGsCsr, [](u32, u64 value) {
         if (value & 2) g_gs_finish = false;
+        // RESET (bit 9): the GS's drawing registers as a reset leaves them
+        // (PCSX2's GS reset: each 0, PRMODECONT 1); GS memory and the display's
+        // registers kept. Sent as A+D writes, in order with the GS's other
+        // input. DoC's movie module resets the GS as each movie starts
+        // (sceGsResetGraph): its pause screen draws through context 2 with
+        // raw 0-640 coordinates - with the menu's XYOFFSET_2 (1792, 1824) left
+        // over, it fell off the picture.
+        if (value & 0x200) {
+            static const u32 kRegisters[] = {0x00, 0x01, 0x02, 0x03, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x14, 0x15, 0x16,
+                                             0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x22, 0x34, 0x35, 0x36, 0x37,
+                                             0x3B, 0x3D, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+                                             0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52};
+            constexpr u32 kCount = u32(sizeof(kRegisters) / sizeof(kRegisters[0]));
+            std::vector<u32> packet;
+            packet.reserve(4 * (kCount + 1));
+            packet.insert(packet.end(), {kCount, 0x10000000u, 0xE, 0});       // A+D, kCount registers
+            for (u32 reg : kRegisters) {
+                const u32 data = reg == 0x1A ? 1u : 0u;                          // PRMODECONT: PRIM's own attributes
+                packet.insert(packet.end(), {data, 0, reg, 0});
+            }
+            if (Vif1Async() && !OnVif1Worker()) Vif1Run([packet] { GsWords(2, packet.data(), u32(packet.size())); });
+            else GsWords(2, packet.data(), u32(packet.size()));
+        }
     });
     m.OnRead(kGsCsr, [](u32, u64 stored) {
         // A handler sees the field of the frame it runs in, however often CSR
@@ -965,7 +989,10 @@ void InstallDevices() {
         flipped ^= 1u << 13;
         const u64 field = InEeInterrupt() ? (EeFrames() & 1) << 13 : flipped;
         const u64 finish = g_gs_finish ? 2u : 0u;
-        return (stored & ~u64((1u << 13) | 2u)) | field | finish | (1u << 3);   // VSINT pending
+        // FLUSH and RESET (bits 8, 9) are written, never read: a game's
+        // read-modify-write (DoC's FINISH handler: CSR |= 2) must not reset.
+        const u64 written_only = (1u << 8) | (1u << 9);
+        return (stored & ~u64((1u << 13) | 2u | written_only)) | field | finish | (1u << 3);   // VSINT pending
     });
     InstallGsReadback();
     m.OnRead(0x1000F000u, [](u32, u64) { return u64(IntcStat()); });     // INTC_STAT

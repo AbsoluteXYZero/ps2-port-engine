@@ -24,6 +24,8 @@
  *       G                  the GS thread drew a FINISH (from that thread)
  *       V path words       VIF1's worker began a transfer (path 1 VIF1, 2 GIF)
  *       W path             ...and ended it
+ *       P register value   the EE wrote a GS display register (PMODE 0, DISPFB1 70, DISPFB2 90...)
+ *       X context offset   the GS took an XYOFFSET (context 1 or 2; x | y << 16, in pixels)
  */
 
 #ifndef PS2HOST_FLIGHT_H

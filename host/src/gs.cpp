@@ -11,6 +11,7 @@
  */
 
 #include "ps2host/gs.h"
+#include "ps2host/flight.h"
 #include "ps2host/profile.h"
 #include "ps2host/dma.h"
 #include "ps2host/run.h"
@@ -310,6 +311,7 @@ void Gs::WriteRegister(u32 address, u64 value) {
             if (trace && value != ctx_[address - 0x18].xyoffset)
                 std::fprintf(trace_out, "[gs] xyoffset_%u (%u, %u)\n", unsigned(address - 0x17),
                              unsigned(value & 0xFFFF) / 16, unsigned((value >> 32) & 0xFFFF) / 16);
+            flight::Event('X', address - 0x17, u32(value & 0xFFFF) / 16 | (u32((value >> 32) & 0xFFFF) / 16) << 16);
             ctx_[address - 0x18].xyoffset = value;
             break;
         case 0x1A: prmodecont_ = value; break;
