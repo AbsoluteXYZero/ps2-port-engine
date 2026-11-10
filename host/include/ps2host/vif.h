@@ -30,6 +30,9 @@ public:
     /* The VU behind this VIF (VU1 for VIF1); none drops VU traffic. */
     Vu* vu = nullptr;
     bool double_buffered = false;   /* VIF1's BASE/OFFSET/TOPS */
+    /* Around each microprogram this VIF starts (MSCAL, MSCALF, MSCNT): VIF0's
+       VU0 shares its registers with the EE's macro mode (devices.cpp). */
+    std::function<void()> before_run, after_run;
     /* Called when MSKPATH3 masks (true) or unmasks (false) PATH3. */
     std::function<void(bool masked)> on_mask_path3;
     /* Each word of DIRECT/DIRECTHL data: GIF data on PATH2. */

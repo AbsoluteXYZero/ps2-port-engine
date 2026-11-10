@@ -269,7 +269,9 @@ void VifStream::Start(std::uint32_t pc) {
     if (!vu) return;
     vu->top = top;
     vu->itop = itop;
+    if (before_run) before_run();
     vu->Run(pc);
+    if (after_run) after_run();
     end_pc_ = vu->resume;
 }
 

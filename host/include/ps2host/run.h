@@ -75,6 +75,8 @@ std::vector<u32>& CurrentCalls();
 /* The sampler's (profile.cpp): the guest call stack now, innermost first, up
    to max entries, read while the EE's host thread is suspended. */
 int GuestCallsNow(u32* out, int max);
+/* The EE thread's context that runs now (none between threads). */
+lifted::Context* RunningContext();
 /* Guest coroutines: code that switches guest stacks itself - a game's own task
    system, saving a task's registers and jumping into another's - cannot run
    as nested native calls. Each guest stack runs on a host fiber of the EE

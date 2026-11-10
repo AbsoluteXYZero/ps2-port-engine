@@ -823,6 +823,8 @@ int GuestCallsNow(u32* out, int max) {
     return ReadCalls(calls.data(), calls.size(), out, max);
 }
 
+lifted::Context* RunningContext() { return S().running.load(); }
+
 std::vector<u32>& CurrentCalls() {
     Scheduler& s = S();
     if (s.in_interrupt || !s.current) return s.interrupt_calls;

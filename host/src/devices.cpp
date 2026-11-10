@@ -915,6 +915,28 @@ void InstallDevices() {
     Vif1().vu = &Vu1();
     Vif1().double_buffered = true;
     Vif0().vu = &Vu0();
+    // VU0's registers are one set, the EE's macro mode's (each EE context
+    // keeps its copy): a microprogram VIF0 starts reads them from the EE
+    // that runs and leaves its results there, as vcallms does (host.cpp).
+    // Dirge of Cerberus' collision test feeds each triangle to VU0 through
+    // VIF0 (MSCNT) and reads the hit with qmfc2: with VU0's own copy only,
+    // every ray missed - ladders ended after one rung.
+    Vif0().before_run = [] {
+        if (lifted::Context* c = RunningContext()) {
+            Vu& vu = Vu0();
+            std::memcpy(vu.regs.vf, c->vf, sizeof c->vf);
+            std::memcpy(vu.regs.vc, c->vc, sizeof c->vc);
+            std::memcpy(vu.regs.vacc, c->vacc, sizeof c->vacc);
+        }
+    };
+    Vif0().after_run = [] {
+        if (lifted::Context* c = RunningContext()) {
+            const Vu& vu = Vu0();
+            std::memcpy(c->vf, vu.regs.vf, sizeof c->vf);
+            std::memcpy(c->vc, vu.regs.vc, sizeof c->vc);
+            std::memcpy(c->vacc, vu.regs.vacc, sizeof c->vacc);
+        }
+    };
     Vu1().on_kick = [](u64 low, u64 high) { GsQword(1, low, high); };
     Vu1().on_kick_block = [](const u32* words, u32 count) {
         if (g_path1_filter && g_path1_filter(words, count)) return;     // taken by the port (SetPath1Filter)
