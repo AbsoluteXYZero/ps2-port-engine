@@ -348,6 +348,14 @@ void ShowHostCursor(bool on) {
 #endif
 }
 
+void SaveRecentHostPictures(const std::string& dir) {
+#ifdef PS2HOST_VULKAN
+    if (g_display) g_display->SaveRecentPictures(dir);
+#else
+    (void)dir;
+#endif
+}
+
 void CaptureHostMouse(bool on) {
 #ifdef PS2HOST_VULKAN
     if (g_display) g_display->CaptureMouse(on);

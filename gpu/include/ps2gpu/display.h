@@ -195,6 +195,10 @@ public:
        (dx, dy) - mouse look; let go with false, and while the window has
        not the focus. */
     virtual void CaptureMouse(bool on) { (void)on; }
+    /* The last pictures shown (about two seconds, at 640x448), written to
+       `dir` as recent_<n>_shown_<count>.bmp, oldest first - with a capture:
+       a glitch as the player saw it. */
+    virtual void SaveRecentPictures(const std::string& dir) { (void)dir; }
     /* The game's own mouse pointer: RGBA pixels (rows top-down), the point
        that clicks at (hot_x, hot_y); scaled with the window. Shown while
        ShowGameCursor(true) - otherwise the system's (hidden in fullscreen). */

@@ -2152,6 +2152,15 @@ void Rescale(Bridge& b, u32 scale) {
    PS2HOST_FIELD_BLEND=0 shows each field as it is.
    Returns the row (at the internal resolution) where the other field
    starts, for PresentImageRowsAt; -1 for no blend. */
+/* The pages the last two pictures showed (PresentGpuPicture): the game
+   alternating two fields while they differ. */
+u32 g_shown_fbp[2] = {~0u, ~0u};
+
+void NoteShown(u32 fbp) {
+    g_shown_fbp[1] = g_shown_fbp[0];
+    g_shown_fbp[0] = fbp;
+}
+
 int FieldBlendRow(u32 target_height, u32 lines, u32 top, u32 k) {
     static const bool off = [] {
         const char* value = std::getenv("PS2HOST_FIELD_BLEND");
@@ -2159,6 +2168,11 @@ int FieldBlendRow(u32 target_height, u32 lines, u32 top, u32 k) {
     }();
     if (off) return -1;
     if (!gs::TheGs().FieldMode() || target_height < 2 * lines) return -1;
+    // Only while the game alternates the two fields: when it shows one buffer
+    // frame after frame (Dirge of Cerberus after a movie), the other field's
+    // rows are its - the title's textures loaded there - and blending them
+    // in showed colored garbage.
+    if (g_shown_fbp[0] == g_shown_fbp[1]) return -1;
     if (top != 0 && top != lines) return -1;
     const u32 other = top == 0 ? lines : 0;
     return int(other * k);
@@ -2199,6 +2213,7 @@ bool PresentFromInside(ps2gpu::Display& display, u32 fbp, u32 fbw, u32 psm, u64 
 void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
     u32 fbp = 0, fbw = 0, psm = 0;
     if (g_bridge && gs::TheGs().Displayed(&fbp, &fbw, &psm)) {
+        NoteShown(fbp);                                     // (FieldBlendRow: fields alternating)
         auto found = g_bridge->owned.find(std::make_tuple(fbp, fbw, psm, false));
         std::uint64_t image = 0;
         int layout = 0;
@@ -2208,7 +2223,29 @@ void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
         if (found != g_bridge->owned.end() && found->second.stale) {
             Owned& o = found->second;
             flight::Event('Y', 1, fbp);                         // a stale target reloaded
+            // PS2HOST_STALE_CHECK=1: the images over it the GPU holds newer,
+            // before; and the reloaded picture's brightness, after (one wait
+            // each: these reloads are rare) - a transition's colored garbage.
+            static const bool check = std::getenv("PS2HOST_STALE_CHECK") != nullptr;
+            if (check) {
+                for (const auto& [key, other] : g_bridge->owned)
+                    if (&other != &o && other.gpu_newer && other.dirty_begin < o.full_end && o.begin < other.dirty_end)
+                        std::fprintf(stderr, "[stale] %llu: %X/%u/%02X over it, GPU newer, dirty %X-%X\n",
+                                     (unsigned long long)EeFrames(), unsigned(other.fbp), unsigned(other.fbw),
+                                     unsigned(other.psm), unsigned(other.dirty_begin), unsigned(other.dirty_end));
+            }
             Use(*g_bridge, o.fbp, o.fbw, o.psm, false, o.width, o.height, o.height);
+            if (check) {
+                std::vector<u32> pixels;
+                u32 pw = 0, ph = 0;
+                if (g_bridge->renderer->ReadTarget(o.fbp, o.fbw, o.psm, &pixels, &pw, &ph) && !pixels.empty()) {
+                    double sum = 0;
+                    for (const u32 p : pixels) sum += (p & 0xFF) + ((p >> 8) & 0xFF) + ((p >> 16) & 0xFF);
+                    std::fprintf(stderr, "[stale] %llu: %X/%u/%02X reloaded, mean %.2f (%ux%u)\n",
+                                 (unsigned long long)EeFrames(), unsigned(o.fbp), unsigned(o.fbw), unsigned(o.psm),
+                                 sum / (3.0 * double(pixels.size())), unsigned(pw), unsigned(ph));
+                }
+            }
         }
         if (found != g_bridge->owned.end() && !found->second.stale &&
             g_bridge->renderer->DisplayTarget(fbp, fbw, psm, &image, &layout, &w, &h)) {

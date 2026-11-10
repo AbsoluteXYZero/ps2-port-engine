@@ -677,6 +677,7 @@ void FinishCapture(u64 frame) {
         std::fclose(f);
     }
     flight::SaveRing(g_capture_dir + "/flight.txt");     // what led up to it, when the ring is on
+    SaveRecentHostPictures(g_capture_dir);              // and the pictures the window showed
     std::fprintf(stderr, "[capture] saved %s\n", g_capture_dir.c_str());
     g_capture_frame = -1;
 }

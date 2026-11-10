@@ -211,6 +211,7 @@ public:
     }
     void ShowGameCursor(bool on) override { cursor_wanted_.store(on); }
     void CaptureMouse(bool on) override { capture_wanted_.store(on); }
+    void SaveRecentPictures(const std::string& dir) override;
     void SetPresentObserver(PresentObserver observer) override {
         std::lock_guard<std::mutex> hold(paced_lock_);
         observer_ = std::move(observer);
@@ -356,6 +357,20 @@ private:
         std::uint64_t due_ns = 0;
     };
     PacedPicture paced_[kPaced];
+    // The last pictures shown, at 640x448 (a blit each, no wait): written out
+    // with a capture (SaveRecentPictures) - a glitch as the player saw it,
+    // timing untouched. PS2HOST_RECENT_PICTURES=0 turns it off.
+    static constexpr int kRecent = 120;
+    static constexpr std::uint32_t kRecentWidth = 640, kRecentHeight = 448;
+    VkImage recent_[kRecent] = {};
+    VkDeviceMemory recent_memory_[kRecent] = {};
+    std::uint64_t recent_frame_[kRecent] = {};
+    bool recent_made_ = false, recent_failed_ = false;
+    int recent_next_ = 0, recent_count_ = 0;
+    std::uint64_t recent_shown_ = 0;
+    std::mutex recent_lock_;
+    bool EnsureRecent();
+    void RecordRecent(VkCommandBuffer cmd, VkImage source, std::uint32_t width, std::uint32_t height);
     // PresentImageRowsAt's blend: the two fields woven, a row of each in
     // turn, before they are halved into the picture.
     VkImage weave_image_ = VK_NULL_HANDLE;
@@ -1347,6 +1362,144 @@ bool VulkanDisplay::EnsurePaced(std::uint32_t width, std::uint32_t height) {
     return true;
 }
 
+bool VulkanDisplay::EnsureRecent() {
+    static const bool off = std::getenv("PS2HOST_RECENT_PICTURES") && std::getenv("PS2HOST_RECENT_PICTURES")[0] == '0';
+    if (off || recent_failed_) return false;
+    if (recent_made_) return true;
+    for (int i = 0; i < kRecent; ++i) {
+        VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = VK_FORMAT_B8G8R8A8_UNORM;
+        ici.extent = {kRecentWidth, kRecentHeight, 1};
+        ici.mipLevels = 1;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (vkCreateImage(device_, &ici, nullptr, &recent_[i]) != VK_SUCCESS) {
+            recent_failed_ = true;
+            return false;
+        }
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(device_, recent_[i], &req);
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (vkAllocateMemory(device_, &mai, nullptr, &recent_memory_[i]) != VK_SUCCESS) {
+            recent_failed_ = true;
+            return false;
+        }
+        vkBindImageMemory(device_, recent_[i], recent_memory_[i], 0);
+    }
+    recent_made_ = true;
+    return true;
+}
+
+/* The picture just copied for the window (`source`, in TRANSFER_SRC layout,
+   width x height at the internal resolution) into the next ring slot. */
+void VulkanDisplay::RecordRecent(VkCommandBuffer cmd, VkImage source, std::uint32_t width, std::uint32_t height) {
+    std::lock_guard<std::mutex> hold(recent_lock_);
+    if (!EnsureRecent()) return;
+    const VkImage slot = recent_[recent_next_];
+    Barrier(cmd, slot, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageBlit r{};
+    r.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    r.dstSubresource = r.srcSubresource;
+    r.srcOffsets[1] = {std::int32_t(width), std::int32_t(height), 1};
+    r.dstOffsets[1] = {std::int32_t(kRecentWidth), std::int32_t(kRecentHeight), 1};
+    vkCmdBlitImage(cmd, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                   &r, VK_FILTER_LINEAR);
+    Barrier(cmd, slot, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT);
+    recent_frame_[recent_next_] = recent_shown_++;
+    recent_next_ = (recent_next_ + 1) % kRecent;
+    recent_count_ = std::min(recent_count_ + 1, kRecent);
+}
+
+void VulkanDisplay::SaveRecentPictures(const std::string& dir) {
+    std::lock_guard<std::mutex> hold(recent_lock_);
+    if (!recent_made_ || recent_count_ == 0) return;
+    {
+        std::lock_guard<std::mutex> queue(g_queue_lock);
+        vkDeviceWaitIdle(device_);
+    }
+    const VkDeviceSize bytes = VkDeviceSize(kRecentWidth) * kRecentHeight * 4;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = bytes;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateBuffer(device_, &bci, nullptr, &buffer) != VK_SUCCESS) return;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(device_, buffer, &req);
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex =
+        FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (vkAllocateMemory(device_, &mai, nullptr, &memory) != VK_SUCCESS) {
+        vkDestroyBuffer(device_, buffer, nullptr);
+        return;
+    }
+    vkBindBufferMemory(device_, buffer, memory, 0);
+    void* mapped = nullptr;
+    vkMapMemory(device_, memory, 0, bytes, 0, &mapped);
+    VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    cai.commandPool = copy_pool_;
+    cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cai.commandBufferCount = 1;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    vkAllocateCommandBuffers(device_, &cai, &cmd);
+    const int first = (recent_next_ - recent_count_ + kRecent) % kRecent;
+    for (int n = 0; n < recent_count_; ++n) {
+        const int i = (first + n) % kRecent;
+        vkResetCommandBuffer(cmd, 0);
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cmd, &begin);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {kRecentWidth, kRecentHeight, 1};
+        vkCmdCopyImageToBuffer(cmd, recent_[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
+        vkEndCommandBuffer(cmd);
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &cmd;
+        {
+            std::lock_guard<std::mutex> queue(g_queue_lock);
+            vkQueueSubmit(queue_, 1, &submit, VK_NULL_HANDLE);
+            vkQueueWaitIdle(queue_);
+        }
+        char name[64];
+        std::snprintf(name, sizeof name, "/recent_%03d_shown_%llu.bmp", n, (unsigned long long)recent_frame_[i]);
+        if (std::FILE* f = std::fopen((dir + name).c_str(), "wb")) {
+            // A 32-bit BMP, rows top-down (negative height), BGRA as the image has it.
+            const std::uint32_t file_size = 54 + std::uint32_t(bytes), data_offset = 54, info_size = 40;
+            const std::int32_t bmp_width = std::int32_t(kRecentWidth), bmp_height = -std::int32_t(kRecentHeight);
+            const std::uint16_t planes = 1, bits = 32;
+            unsigned char header[54] = {'B', 'M'};
+            std::memcpy(header + 2, &file_size, 4);
+            std::memcpy(header + 10, &data_offset, 4);
+            std::memcpy(header + 14, &info_size, 4);
+            std::memcpy(header + 18, &bmp_width, 4);
+            std::memcpy(header + 22, &bmp_height, 4);
+            std::memcpy(header + 26, &planes, 2);
+            std::memcpy(header + 28, &bits, 2);
+            std::fwrite(header, 1, sizeof header, f);
+            std::fwrite(mapped, 1, std::size_t(bytes), f);
+            std::fclose(f);
+        }
+    }
+    vkFreeCommandBuffers(device_, copy_pool_, 1, &cmd);
+    vkUnmapMemory(device_, memory);
+    vkFreeMemory(device_, memory, nullptr);
+    vkDestroyBuffer(device_, buffer, nullptr);
+    std::fprintf(stderr, "[capture] the last %d pictures shown written to %s (recent_*.bmp)\n", recent_count_,
+                 dir.c_str());
+}
+
 void VulkanDisplay::DestroyPaced() {
     if (!device_) return;
     for (PacedPicture& p : paced_) {
@@ -1490,6 +1643,7 @@ bool VulkanDisplay::PresentImageRowsAt(std::uint64_t image, int layout, std::uin
     Barrier(p.copy, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, kept, VK_ACCESS_TRANSFER_READ_BIT,
             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    RecordRecent(p.copy, p.image, width, height);          // into the ring of the last pictures shown
     // PS2HOST_SHOWN_DUMP=<folder>: each picture as it goes to the window,
     // after this copy, saved as shown_<n>.bmp - to check what the player
     // sees rather than what local memory holds. Slow (it waits for the GPU).
@@ -1499,9 +1653,20 @@ bool VulkanDisplay::PresentImageRowsAt(std::uint64_t image, int layout, std::uin
     static VkDeviceSize dump_bytes = 0;
     static void* dump_mapped = nullptr;
     static unsigned dump_count = 0;
+    // PS2HOST_SHOWN_DUMP_FROM=n, PS2HOST_SHOWN_DUMP_LIMIT=m: only pictures n to
+    // n+m-1 (counted from the first shown), each named by its number.
+    static const unsigned dump_from = std::getenv("PS2HOST_SHOWN_DUMP_FROM")
+                                          ? unsigned(std::atoi(std::getenv("PS2HOST_SHOWN_DUMP_FROM"))) : 0u;
+    static const unsigned dump_limit = std::getenv("PS2HOST_SHOWN_DUMP_LIMIT")
+                                           ? unsigned(std::atoi(std::getenv("PS2HOST_SHOWN_DUMP_LIMIT"))) : ~0u;
+    static unsigned shown_count = 0;
+    const unsigned shown_index = shown_count++;
+    if (dump_dir && shown_index % 300 == 0) std::fprintf(stderr, "[shown] picture %u\n", shown_index);
+    const bool dump_wanted = shown_index >= dump_from && shown_index - dump_from < dump_limit;
+    if (dump_wanted) dump_count = shown_index;
     const VkDeviceSize picture_bytes = VkDeviceSize(width) * shown_height * 4;
     bool dumping = false;
-    if (dump_dir) {
+    if (dump_dir && dump_wanted) {
         if (dump_bytes < picture_bytes) {
             if (dump_buffer) vkDestroyBuffer(device_, dump_buffer, nullptr);
             if (dump_memory) vkFreeMemory(device_, dump_memory, nullptr);
@@ -1874,7 +2039,10 @@ bool VulkanDisplay::Pump() {
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_RETURN &&
             (e.key.mod & SDL_KMOD_ALT))
             SetFullscreen(!Fullscreen());
-        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_F12) capture_ = true;
+        // A capture: F12, or P (F12 does not reach the game over a remote desktop).
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
+            (e.key.scancode == SDL_SCANCODE_F12 || e.key.scancode == SDL_SCANCODE_P))
+            capture_ = true;
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_TAB) texture_pack_ = true;
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_F1) fps_toggle_ = true;
         if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&

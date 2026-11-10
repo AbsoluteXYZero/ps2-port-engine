@@ -466,6 +466,9 @@ bool TakeHostMouse(HostMouseState* state);
 /* Mouse look: the pointer held to the window and hidden while on (and the
    window has the focus), its motion in TakeHostMouse's dx, dy. */
 void CaptureHostMouse(bool on);
+/* The window's last pictures shown (about two seconds) into `dir`, with a
+   capture (devices.cpp). */
+void SaveRecentHostPictures(const std::string& dir);
 /* The game's own pointer (RGBA pixels, rows top-down, clicking at hot_x,
    hot_y), scaled with the window; shown while ShowHostCursor(true), the
    system's otherwise (hidden in fullscreen). */
