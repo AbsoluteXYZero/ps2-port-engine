@@ -556,9 +556,11 @@ void PadmanFrame() {
         u8 data[kDataBytes];
         PadData(p.port, data);
         static const bool pad_log = std::getenv("PS2HOST_PAD_LOG") != nullptr;
-        if (pad_log && (data[0] != 0xFF || data[1] != 0xFF))
-            std::fprintf(stderr, "[pad] frame %llu port %u area 0x%08X frame# %u buttons %02X%02X\n",
-                         (unsigned long long)g_frame, unsigned(p.port), unsigned(f), unsigned(p.frame), data[1], data[0]);
+        const bool sticks_off_centre = (data[2] ^ 0x80) | (data[3] ^ 0x80) | (data[4] ^ 0x80) | (data[5] ^ 0x80);
+        if (pad_log && (data[0] != 0xFF || data[1] != 0xFF || sticks_off_centre))
+            std::fprintf(stderr, "[pad] frame %llu port %u area 0x%08X frame# %u buttons %02X%02X sticks %02X %02X %02X %02X\n",
+                         (unsigned long long)g_frame, unsigned(p.port), unsigned(f), unsigned(p.frame), data[1], data[0],
+                         data[2], data[3], data[4], data[5]);
         const u32 length = 2 + 2 * (kPadmanMode & 0xF);
         m.Write(f + 0, 0, 1);
         m.Write(f + 1, kPadmanMode, 1);

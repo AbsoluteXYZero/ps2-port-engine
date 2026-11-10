@@ -778,9 +778,14 @@ int Run(const Options& options) {
         sound = OpenAudio();
         if (!sound) std::fprintf(stderr, "no sound device: running silent\n");
     }
-    if (!options.audio_wav.empty()) {
-        if (OpenWavDump(options.audio_wav)) sound = true;
-        else std::fprintf(stderr, "cannot write %s\n", options.audio_wav.c_str());
+    // PS2HOST_AUDIO_WAV=<file>: as --audio-wav, for a player's run (started
+    // with no arguments) - to record a sound defect where it happens.
+    std::string wav_path = options.audio_wav;
+    if (wav_path.empty())
+        if (const char* wav = std::getenv("PS2HOST_AUDIO_WAV")) wav_path = wav;
+    if (!wav_path.empty()) {
+        if (OpenWavDump(wav_path)) sound = true;
+        else std::fprintf(stderr, "cannot write %s\n", wav_path.c_str());
     }
     if (sound) iop::EnableSound();
     for (const auto& press : options.presses)
