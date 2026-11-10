@@ -599,7 +599,9 @@ void LoopHead(lifted::Context& c, u32 address) {
         const auto idle_from = std::chrono::steady_clock::now();
         for (;;) {
             u32 seen = g_timer_seq.load(std::memory_order_acquire);
-            if (s.vblank_due || s.timer_due || s.delivery_requested || StopRequested() || IopReplyPending()) break;
+            if (s.vblank_due || s.timer_due || s.delivery_requested || StopRequested() || IopReplyPending() ||
+                g_posted_intc.load(std::memory_order_acquire))
+                break;
             WaitOnAddress(&g_timer_seq, &seen, sizeof seen, 2);
         }
         g_idle_ns.fetch_add(u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -735,7 +737,18 @@ void SetInterruptsEnabled(bool enabled) {
     s.current->interrupts_enabled = enabled;
 }
 
-void PostIntc(u32 cause) { g_posted_intc.fetch_or(1u << cause, std::memory_order_acq_rel); }
+void PostIntc(u32 cause) {
+    g_posted_intc.fetch_or(1u << cause, std::memory_order_acq_rel);
+    // Real time: taken at the EE's next loop head, and an idle wait woken, as
+    // the timer's are (VblankTimer) - not at whatever comes next. The GS's
+    // FINISH waited so up to a frame: DoC's movie frees a picture's buffer in
+    // its GS handler, and it showed 1 picture in 3 blanks instead of 2.
+    // Virtual time: as it was (delivered between slices, deterministically).
+    Scheduler& s = S();
+    if (!s.realtime) return;
+    if (lifted::Context* c = s.running.load()) SpendBudget(*c);
+    TimerTick();
+}
 
 void PostDmac(u32 channel) {
     S().pending_dmac |= 1u << channel;
@@ -962,6 +975,7 @@ void RunThreads(const lifted::Context& initial, u32 entry, s64 loop_budget) {
                         iop::Run(50'000);           // a short slice: the blank may come meanwhile
                     }
                     if (IopReplyPending()) break;
+                    if (g_posted_intc.load(std::memory_order_acquire)) break;   // the GS's FINISH (PostIntc)
                     // Asleep until the timer marks a blank or an interrupt due
                     // (TimerTick wakes this at once), or a millisecond: the
                     // IOP's next slice. A fixed 200 us sleep was 5,000 wakes a
