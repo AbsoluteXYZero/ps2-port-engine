@@ -1254,6 +1254,10 @@ bool VulkanDisplay::FinishPresent(std::uint32_t index, VkImage source, std::uint
     blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     blit.dstOffsets[0] = {x0, y0, 0};
     blit.dstOffsets[1] = {x0 + dw, y0 + dh, 1};
+    // Into the ring of the last pictures shown too: this path (a software
+    // picture, a target shown directly) showed the junk after a skipped movie,
+    // and the ring had kept only the paced path's pictures.
+    RecordRecent(cmd_, source, width, height);
     vkCmdBlitImage(cmd_, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
     DrawOverlay(target);
