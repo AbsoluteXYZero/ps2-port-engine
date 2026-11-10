@@ -469,6 +469,8 @@ int g_frames_every = 30, g_frames_limit = 100, g_frames_written = 0;
 u64 g_frames_from = 0;
 }  // namespace
 
+bool GsFinishFlag() { return g_gs_finish.load(); }
+
 void SetFrameDumps(const std::string& dir, int every, int limit, u64 from) {
     g_frames_dir = dir;
     g_frames_every = every > 0 ? every : 1;

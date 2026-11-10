@@ -708,11 +708,18 @@ void RaiseDmac(u32 channel) {
         Note(t.none_key, t.none);
 }
 
+// Causes raised while masked (INTC_MASK clear): pending, as the INTC keeps
+// them, and taken when the cause is enabled. DoC's movie disables the GS
+// interrupt around its pause; a FINISH that came then was lost, with the
+// picture buffer its handler frees - and the movie never went on.
+u32 g_intc_pending = 0;
+
 void RaiseIntc(u32 cause) {
     flight::Event('I', cause);
     Scheduler& s = S();
     g_intc_stat.fetch_or(1u << cause, std::memory_order_relaxed);
     if (s.intc_mask & (1u << cause)) RunHandlers(s.handlers, cause);
+    else g_intc_pending |= 1u << cause;
 }
 
 u32 IntcStat() { return g_intc_stat.load(std::memory_order_relaxed); }
@@ -1343,6 +1350,10 @@ bool ThreadSyscall(lifted::Context& c, s32 number, u64& result) {
             return true;
         case 0x14: case -0x14:                       // _EnableIntc(cause)
             s.intc_mask |= 1u << (a0 & 31);
+            if (g_intc_pending & (1u << (a0 & 31))) {   // raised while masked: taken now
+                g_intc_pending &= ~(1u << (a0 & 31));
+                PostIntc(a0 & 31);
+            }
             result = 1;
             return true;
         case 0x15: case -0x15:                       // _DisableIntc(cause)

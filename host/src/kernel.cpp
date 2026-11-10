@@ -181,10 +181,15 @@ void KernelSyscall(lifted::Context& c) {
         case 0x70:                                   // GsGetIMR
             Return(c, k.gs_imr);
             return;
-        case 0x71:                                   // GsPutIMR(imr)
+        case 0x71: {                                 // GsPutIMR(imr)
+            const bool finish_was_masked = (k.gs_imr >> 9) & 1;
             k.gs_imr = Arg(c, 0);
+            // A FINISH the mask held (CSR's flag still set): its interrupt now,
+            // as the GS raises it once the mask allows.
+            if (finish_was_masked && !((k.gs_imr >> 9) & 1) && GsFinishFlag()) PostIntc(0);
             Return(c, 0);
             return;
+        }
         case 0x74:                                   // SetSyscall(service, handler)
             // The SDK patches the kernel's alarms (SetAlarm, iSetAlarm, ReleaseAlarm,
             // iReleaseAlarm, and their timer 3 handler at 0x12C) with code that

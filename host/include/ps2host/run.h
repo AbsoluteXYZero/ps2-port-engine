@@ -388,6 +388,8 @@ void SetPath2Filter(std::function<void(u32* words, u32 count, u32 from)> filter)
    that runs VU1 (VIF1's worker, or the EE's). True takes it: the GS never
    sees it, and the port may send words of its own in its place (GsWords on
    path 1, in order). A movie drawn as a point a pixel, drawn as one image. */
+/* CSR's FINISH flag: set when the GS drew a FINISH, cleared by the game's CSR write. */
+bool GsFinishFlag();
 void SetPath1Filter(std::function<bool(const u32* words, u32 count)> filter);
 /* The window's display, null when there is none (or no Vulkan one). */
 ps2gpu::Display* WindowDisplay();
