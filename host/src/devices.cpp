@@ -385,6 +385,34 @@ std::string Walk(const Channel& ch, u32 chcr, bool describe) {
             }
         }
         if (queued) {
+            // PS2HOST_VIF1_DUMP=<words in hex>:<file>[:<n>]: the nth (1 unless said)
+            // VIF1 transfer of that size, its words as the worker takes them (raw
+            // little-endian words).
+            struct Vif1Dump { u32 words = 0; std::string path; u32 nth = 1; };
+            static const Vif1Dump vif1_dump = [] {
+                Vif1Dump d;
+                const char* text = std::getenv("PS2HOST_VIF1_DUMP");
+                const char* colon = text ? std::strchr(text, ':') : nullptr;
+                if (!colon) return d;
+                d.words = u32(std::strtoul(text, nullptr, 16));
+                d.path = std::string(colon + 1);
+                const std::size_t second = d.path.rfind(':');
+                if (second != std::string::npos && second > 1) {
+                    d.nth = u32(std::strtoul(d.path.c_str() + second + 1, nullptr, 10));
+                    d.path.resize(second);
+                }
+                return d;
+            }();
+            static bool vif1_dumped = false;
+            static u32 vif1_seen = 0;
+            if (!gif && vif1_dump.words && !vif1_dumped && copy->words.size() == vif1_dump.words &&
+                ++vif1_seen == vif1_dump.nth) {
+                vif1_dumped = true;
+                if (std::FILE* f = std::fopen(vif1_dump.path.c_str(), "wb")) {
+                    std::fwrite(copy->words.data(), 4, copy->words.size(), f);
+                    std::fclose(f);
+                }
+            }
             Vif1Run([copy, gif, fifo, learn] {
                 flight::Event('V', gif ? 2 : 1, u32(copy->words.size()));
                 const u32* at = copy->words.data();
