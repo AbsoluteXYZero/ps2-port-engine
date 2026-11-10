@@ -961,9 +961,11 @@ def _op_cvt_s_w(m: Machine, ins) -> None:
 
 def _op_div_s(m: Machine, ins) -> None:
     divisor = _fp_from_bits(m.fpr[_ft(ins)])
-    if divisor == 0.0:
-        # The FPU flags this rather than trapping, so yield zero instead of raising.
-        m.fpr[_fd(ins)] = _fp_bits(0.0)
+    if divisor == 0.0 or (m.fpr[_ft(ins)] & 0x7F800000) == 0:
+        # The FPU flags it and gives the largest float, signed as the quotient
+        # would be (PCSX2's checkDivideByZero); a denormal divisor counts as zero.
+        sign = (m.fpr[_fs(ins)] ^ m.fpr[_ft(ins)]) & 0x80000000
+        m.fpr[_fd(ins)] = sign | 0x7F7FFFFF
         return
     m.fpr[_fd(ins)] = _fp_bits(_f32(_fp_from_bits(m.fpr[_fs(ins)]) / divisor))
 

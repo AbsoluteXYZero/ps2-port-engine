@@ -83,10 +83,15 @@ u32 FloatMulSub(u32 acc, u32 a, u32 b) {
     return ToBits(double(FromBits(acc)) - double(FromBits(a)) * double(FromBits(b)));
 }
 
+/* By zero (a denormal divisor is zero too) the EE's div.s flags it and gives
+   the largest float, signed as the quotient would be (PCSX2's
+   checkDivideByZero) - not zero: Dirge of Cerberus' collision ray walk
+   (0x0026FDC8) takes 1/dy of a level ray as "never crosses a Y cell"; with
+   zero every ray missed, and a ladder ended after one rung. */
 u32 FloatDiv(u32 a, u32 b) {
     const double divisor = FromBits(b);
     if (divisor == 0.0) {
-        return ToBits(0.0);
+        return ((a ^ b) & 0x80000000u) | 0x7F7FFFFFu;
     }
     return ToBits(double(FromBits(a)) / divisor);
 }
