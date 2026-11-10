@@ -386,6 +386,7 @@ std::string Walk(const Channel& ch, u32 chcr, bool describe) {
         }
         if (queued) {
             Vif1Run([copy, gif, fifo, learn] {
+                flight::Event('V', gif ? 2 : 1, u32(copy->words.size()));
                 const u32* at = copy->words.data();
                 for (const auto& [count, from] : copy->runs) {
                     if (gif) Path3Kept(at, count, from, copy);
@@ -394,6 +395,7 @@ std::string Walk(const Channel& ch, u32 chcr, bool describe) {
                 }
                 fifo();
                 learn();
+                flight::Event('W', gif ? 2 : 1);
             });
         } else {
             fifo();
@@ -916,6 +918,7 @@ void InstallDevices() {
     // FINISH: set when a FINISH register write is drawn, cleared by writing
     // 1 to CSR bit 1; the GS interrupt (INTC 0) unless IMR masks it (bit 9).
     gs::TheGs().on_finish = [] {
+        flight::Event('G');
         g_gs_finish = true;
         if (!(GsImr() & (1u << 9))) PostIntc(0);
     };

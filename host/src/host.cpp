@@ -801,7 +801,13 @@ int Run(const Options& options) {
     g_watch = options.watch;
     InstallDevices();
     InstallIopServers();
-    if (!options.gs_inline) StartGsThread();
+    // --real-time-from: the virtual part with the GS on the EE's thread, the
+    // GS thread started as real time begins (StartRealTime). On its thread
+    // the GS raises FINISH when the host's timing lets it, and a replayed
+    // session could land its presses a frame off (DoC's Config menu).
+    const bool gs_thread_later = options.virtual_time && options.real_time_from && !options.gs_inline;
+    if (gs_thread_later) SetGsThreadAtRealTime(true);
+    else if (!options.gs_inline) StartGsThread();
     lifted::Context c = NewContext();
     timeline::NameThread("EE");
     Watchdog watchdog(options.timeout_seconds);

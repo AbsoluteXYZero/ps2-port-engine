@@ -10,7 +10,7 @@
  * EE's thread switches. Cheap enough to leave real time as it is - unlike
  * --trace, whose line a call slows the EE many times over.
  *
- * All from the EE's thread (the IOP and the SPU2 run on it).
+ * From the EE's thread (the IOP and the SPU2 run on it), but for G, V and W.
  *
  *   F <frame> <ns>                    a frame began
  *   C <function> <calls>              its calls in the frame before (hex address)
@@ -21,6 +21,9 @@
  *       A                  an RPC answer delivered to the EE
  *       H core half        the SPU2's input began a half
  *       T thread           the EE switched to this thread
+ *       G                  the GS thread drew a FINISH (from that thread)
+ *       V path words       VIF1's worker began a transfer (path 1 VIF1, 2 GIF)
+ *       W path             ...and ended it
  */
 
 #ifndef PS2HOST_FLIGHT_H

@@ -205,6 +205,9 @@ void SetFrameTimes(unsigned every);
    EE's): what feeds the GS goes through these, in order; SyncGs waits until
    the GS has taken all of it, before anything reads the GS's state. */
 void StartGsThread();
+/* The GS thread started when a --real-time-from run reaches real time, its
+   virtual part run with the GS inline (deterministic). */
+void SetGsThreadAtRealTime(bool on);
 /* On the EE: wait until VIF1's worker and the GS thread have taken all that
    was given them (a backlog run up while fast-forwarding, drained before
    frames are paced again). */

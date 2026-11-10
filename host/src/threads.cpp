@@ -753,6 +753,10 @@ void PostIntc(u32 cause) {
     TimerTick();
 }
 
+// --real-time-from without --gs-inline: the GS thread started with real time.
+bool g_gs_thread_at_real_time = false;
+void SetGsThreadAtRealTime(bool on) { g_gs_thread_at_real_time = on; }
+
 void PostDmac(u32 channel) {
     S().pending_dmac |= 1u << channel;
     RequestDelivery();
@@ -909,6 +913,10 @@ void StartRealTimeThreads() {
    it was. */
 void StartRealTime() {
     Scheduler& s = S();
+    if (g_gs_thread_at_real_time) {
+        JoinVif1("real time");          // no GS words half sent when the feed begins
+        StartGsThread();
+    }
     LeaveVirtualClock();
     s.virtual_time = false;
     s.realtime = s.loop_budget == INT64_MAX;

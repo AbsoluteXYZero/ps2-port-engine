@@ -191,6 +191,44 @@ void VifStream::UnpackRun(const std::uint32_t* words, std::uint32_t count) {
         words += used;
         count -= used;
     }
+    // S-8 (a byte an element, masked or not, STMOD 0, CL >= WL): DoC's movie
+    // pictures, a byte at a time into quadwords - each through Element and
+    // WriteElement it was a third of VIF1's worker in the movie. Each lane
+    // as WriteElement writes it (the mask's choice at the element's place in
+    // the cycle: the element, the row, the column, or kept); what the last
+    // word holds past the unpack's end goes to the byte buffer, as there.
+    if (u.bytes.empty() && u.format == 0x2 && mode == 0 && vu && write_length_ != 0 &&
+        write_length_ <= cycle_length_) {
+        const std::uint32_t wl = write_length_, cl = cycle_length_;
+        std::uint8_t lane_source[4][4];
+        for (std::uint32_t position = 0; position < 4; ++position)
+            for (std::uint32_t f = 0; f < 4; ++f)
+                lane_source[position][f] = u.masked ? std::uint8_t((mask >> (position * 8 + f * 2)) & 3) : 0;
+        const std::uint8_t* bytes = reinterpret_cast<const std::uint8_t*>(words);
+        const std::size_t available = std::size_t(count) * 4;
+        std::size_t at = 0;
+        std::uint32_t k = u.written, in_cycle = k % wl, base = u.address + (k / wl) * cl;
+        while (at < available && k < u.num) {
+            const std::uint8_t b = bytes[at++];
+            const std::uint32_t value = u.unsigned_ ? std::uint32_t(b) : std::uint32_t(std::int32_t(std::int8_t(b)));
+            const std::uint32_t position = std::min(in_cycle, 3u);
+            const std::uint8_t* source = lane_source[position];
+            std::uint32_t* q = vu->Quad(base + in_cycle);
+            for (std::uint32_t f = 0; f < 4; ++f) {
+                if (source[f] == 0) q[f] = value;
+                else if (source[f] == 1) q[f] = row[f];
+                else if (source[f] == 2) q[f] = col[position];
+            }
+            ++k;
+            if (++in_cycle == wl) {
+                in_cycle = 0;
+                base += cl;
+            }
+        }
+        u.written = k;
+        for (; at < available; ++at) u.bytes.push_back(bytes[at]);
+        return;
+    }
     // Elements of whole words, none part-read: straight from the words (the
     // bytes are the same; the byte buffer would hold just these).
     if (u.bytes.empty() && size % 4 == 0) {
@@ -206,6 +244,17 @@ void VifStream::UnpackRun(const std::uint32_t* words, std::uint32_t count) {
         }
         words += used;
         count -= used;
+    }
+    // PS2HOST_UNPACK_LOG=1: each format the word-at-a-time path takes, once.
+    static const bool unpack_log = std::getenv("PS2HOST_UNPACK_LOG") != nullptr;
+    if (unpack_log && count) {
+        static std::uint32_t seen = 0;
+        const std::uint32_t key = 1u << (u.format & 15);
+        if (!(seen & key)) {
+            seen |= key;
+            std::fprintf(stderr, "[vif] slow unpack: format %X masked %d mode %u wl %u cl %u\n", unsigned(u.format),
+                         int(u.masked), unsigned(mode), unsigned(write_length_), unsigned(cycle_length_));
+        }
     }
     for (std::uint32_t i = 0; i < count; ++i) UnpackData(words[i]);
 }
