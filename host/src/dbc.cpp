@@ -41,6 +41,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -360,6 +361,25 @@ void PadData(u32 port, u8* data) {
     // scripted press's its own. (Sticks read as 0 are pushed fully up and
     // left: with them there, the frontend saw input held and never a press.)
     for (u32 i = 2; i < 6; ++i) data[i] = controller ? pad.sticks[i - 2] : 0x80;
+    // A DualShock 2's stick reads fully pushed well before its travel ends,
+    // and near the corners on both axes; a modern controller's round gate
+    // only at the very edge, straight on. Each axis scaled from the centre
+    // (the setting stick_sensitivity, 1.33 by default as PCSX2's analog
+    // sensitivity) and held in range: a game's "stick fully up" (Dirge of
+    // Cerberus' run) is then a wide target, as on the console.
+    if (controller) {
+        static std::string last_text;
+        static double scale = 1.33;
+        const std::string text = Setting("stick_sensitivity", "1.33");
+        if (text != last_text) {
+            last_text = text;
+            scale = std::clamp(std::atof(text.c_str()), 0.5, 2.0);
+        }
+        for (u32 i = 2; i < 6; ++i) {
+            const double offset = (double(data[i]) - 128.0) * scale;
+            data[i] = u8(std::clamp(std::lround(128.0 + offset), 0L, 255L));
+        }
+    }
     // The keyboard's stick keys (KeyboardKeys' 16-23), pushing a stick fully
     // one way on the axes it moves; a controller's stick pushed further wins.
     if (Drives(port, kKeyboardDevice) && !g_keyboard_mapper && !PcMenuOpen()) {
