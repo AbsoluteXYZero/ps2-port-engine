@@ -1852,7 +1852,19 @@ bool VulkanDisplay::Pump() {
         const bool capture = capture_wanted_.load() && focused;
         if (capture != capture_set_) {
             SDL_SetWindowRelativeMouseMode(window_, capture);
+            // Held inside the window as well (the cursor clipped to it): a
+            // remote desktop's pointer, which relative mode's re-centring
+            // does not move, left the window at its edge otherwise.
+            SDL_SetWindowMouseGrab(window_, capture);
+            if (!capture) SDL_SetWindowMouseRect(window_, nullptr);
             capture_set_ = capture;
+        }
+        // The clip follows the window (moved, resized, fullscreen).
+        if (capture_set_) {
+            int x = 0, y = 0, w = 0, h = 0;
+            SDL_GetWindowSize(window_, &w, &h);
+            const SDL_Rect inside{x, y, w, h};
+            SDL_SetWindowMouseRect(window_, &inside);
         }
     }
     SDL_Event e;
