@@ -89,6 +89,7 @@ void SetDStat(u32 value) {
 }
 constexpr u32 kGsCsr = 0x12001000u;
 std::atomic<bool> g_gs_finish{false};       // CSR's FINISH (on_finish)
+std::atomic<bool> g_gs_finish_held{false};  // a FINISH IMR masked, its interrupt not yet raised
 constexpr u32 kGifStat = 0x10003020u;
 constexpr u32 kGifStatM3P = 1u << 1;
 constexpr u32 kGifStatFqcShift = 24, kGifStatFqc = 0x1Fu << kGifStatFqcShift;
@@ -469,7 +470,7 @@ int g_frames_every = 30, g_frames_limit = 100, g_frames_written = 0;
 u64 g_frames_from = 0;
 }  // namespace
 
-bool GsFinishFlag() { return g_gs_finish.load(); }
+bool TakeGsFinishHeld() { return g_gs_finish_held.exchange(false); }
 
 void SetFrameDumps(const std::string& dir, int every, int limit, u64 from) {
     g_frames_dir = dir;
@@ -957,9 +958,10 @@ void InstallDevices() {
         flight::Event('G');
         g_gs_finish = true;
         if (!(GsImr() & (1u << 9))) PostIntc(0);
+        else g_gs_finish_held = true;            // raised when IMR lets it (GsPutIMR)
     };
     m.OnWrite(kGsCsr, [](u32, u64 value) {
-        if (value & 2) g_gs_finish = false;
+        if (value & 2) g_gs_finish = g_gs_finish_held = false;
         // RESET (bit 9): the GS's drawing registers as a reset leaves them
         // (PCSX2's GS reset: each 0, PRMODECONT 1); GS memory and the display's
         // registers kept. Sent as A+D writes, in order with the GS's other

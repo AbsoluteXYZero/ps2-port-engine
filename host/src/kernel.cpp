@@ -184,9 +184,11 @@ void KernelSyscall(lifted::Context& c) {
         case 0x71: {                                 // GsPutIMR(imr)
             const bool finish_was_masked = (k.gs_imr >> 9) & 1;
             k.gs_imr = Arg(c, 0);
-            // A FINISH the mask held (CSR's flag still set): its interrupt now,
-            // as the GS raises it once the mask allows.
-            if (finish_was_masked && !((k.gs_imr >> 9) & 1) && GsFinishFlag()) PostIntc(0);
+            // A FINISH that came while the mask held it: its interrupt now, once.
+            // (Not for CSR's flag merely still set: a SIGNAL handler restores
+            // IMR each time, and re-raising for a flag nobody clears was an
+            // endless chain of interrupts - DoC's level 1 cutscene stalled.)
+            if (finish_was_masked && !((k.gs_imr >> 9) & 1) && TakeGsFinishHeld()) PostIntc(0);
             Return(c, 0);
             return;
         }
