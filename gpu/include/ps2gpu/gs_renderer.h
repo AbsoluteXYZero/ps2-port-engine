@@ -346,6 +346,10 @@ void SetPipelineHints(const std::uint32_t* keys, std::size_t count);
    work over is queued and made there in order; what answers or reads waits
    for the queue to empty first. One caller thread. */
 std::unique_ptr<GsRenderer> MakeThreadedGsRenderer(std::unique_ptr<GsRenderer> inner);
+/* Each wait of the threaded renderer's caller (the queue drained and the
+   GPU's answer, or the queue full), by what waited - the drain reasons of
+   PS2HOST_GPU_THREAD_LOG, 13 the queue full - and how long. None: no timing. */
+void SetWaitHook(void (*hook)(int why, std::uint32_t microseconds));
 
 /* How often the CPU has waited for the GPU to finish what was submitted, and
    for how long in all: "N submissions, S s waiting". */

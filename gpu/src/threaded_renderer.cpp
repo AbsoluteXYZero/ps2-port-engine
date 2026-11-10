@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +28,28 @@
 namespace ps2gpu {
 
 namespace {
+
+// SetWaitHook's: each wait of the caller for the renderer, by what waited.
+std::atomic<void (*)(int why, std::uint32_t microseconds)> g_wait_hook{nullptr};
+
+/* A call that waits for the renderer (its queue drained, then the GPU's
+   answer), timed from start to end for the wait hook. */
+class WaitTimer {
+public:
+    explicit WaitTimer(int why) : why_(why), hook_(g_wait_hook.load(std::memory_order_relaxed)) {
+        if (hook_) start_ = std::chrono::steady_clock::now();
+    }
+    ~WaitTimer() {
+        if (!hook_) return;
+        const auto spent = std::chrono::steady_clock::now() - start_;
+        hook_(why_, std::uint32_t(std::chrono::duration_cast<std::chrono::microseconds>(spent).count()));
+    }
+
+private:
+    int why_;
+    void (*hook_)(int, std::uint32_t);
+    std::chrono::steady_clock::time_point start_{};
+};
 
 class ThreadedGsRenderer final : public GsRenderer {
 public:
@@ -256,6 +279,7 @@ public:
 
     std::uint32_t Scale() const override { return scale_; }
     void SetScale(std::uint32_t scale) override {
+        const WaitTimer timer(0);
         Drain(0);
         inner_->SetScale(scale);
         if (inner_->Scale() != scale_) {            // every image dropped
@@ -267,47 +291,57 @@ public:
     }
     bool UploadReplacement(std::uint64_t id, std::uint32_t format, std::uint32_t width, std::uint32_t height,
                            std::uint32_t levels, const std::uint8_t* data, std::size_t bytes) override {
+        const WaitTimer timer(1);
         Drain(1);
         return inner_->UploadReplacement(id, format, width, height, levels, data, bytes);
     }
     bool HasReplacement(std::uint64_t id) const override {
+        const WaitTimer timer(2);
         Drain(2);
         return inner_->HasReplacement(id);
     }
     bool BlockCompression() const override {
+        const WaitTimer timer(3);
         Drain(3);
         return inner_->BlockCompression();
     }
     bool HasTarget(std::uint32_t fbp, std::uint32_t fbw, std::uint32_t psm) const override {
+        const WaitTimer timer(4);
         Drain(4);
         return inner_->HasTarget(fbp, fbw, psm);
     }
     void MemoryRead(std::uint32_t begin, std::uint32_t end, std::uint8_t* bytes) override {
+        const WaitTimer timer(5);
         Drain(5);
         inner_->MemoryRead(begin, end, bytes);
     }
     bool ReadDepth(std::uint32_t zbp, std::uint32_t width, std::uint32_t height,
                    std::vector<std::uint32_t>* z) override {
+        const WaitTimer timer(8);
         Drain(8);
         return inner_->ReadDepth(zbp, width, height, z);
     }
     bool ReadTexture(std::uint64_t key, std::vector<std::uint32_t>* pixels, std::uint32_t* width,
                      std::uint32_t* height) override {
+        const WaitTimer timer(9);
         Drain(9);
         return inner_->ReadTexture(key, pixels, width, height);
     }
     bool DisplayTarget(std::uint32_t fbp, std::uint32_t fbw, std::uint32_t psm, std::uint64_t* image, int* layout,
                        std::uint32_t* width, std::uint32_t* height) override {
+        const WaitTimer timer(10);
         Drain(10);
         return inner_->DisplayTarget(fbp, fbw, psm, image, layout, width, height);
     }
     bool ReadTarget(std::uint32_t fbp, std::uint32_t fbw, std::uint32_t psm, std::vector<std::uint32_t>* pixels,
                     std::uint32_t* width, std::uint32_t* height) override {
+        const WaitTimer timer(11);
         Drain(11);
         return inner_->ReadTarget(fbp, fbw, psm, pixels, width, height);
     }
     bool ReadTargetFull(std::uint32_t fbp, std::uint32_t fbw, std::uint32_t psm, std::vector<std::uint32_t>* pixels,
                         std::uint32_t* width, std::uint32_t* height) override {
+        const WaitTimer timer(12);
         Drain(12);
         return inner_->ReadTargetFull(fbp, fbw, psm, pixels, width, height);
     }
@@ -361,6 +395,7 @@ private:
             // rather than queue a frame after another without end.
             if (full_.size() >= kAhead) {
                 ++drains_[kWhys - 1];
+                const WaitTimer timer(kWhys - 1);
                 drained_.wait(hold, [this] { return full_.size() < kAhead; });
             }
             full_.push_back(std::move(open_));
@@ -573,5 +608,11 @@ std::unique_ptr<GsRenderer> MakeThreadedGsRenderer(std::unique_ptr<GsRenderer> i
     if (!inner) return inner;
     return std::make_unique<ThreadedGsRenderer>(std::move(inner));
 }
+
+}  // namespace ps2gpu
+
+namespace ps2gpu {
+
+void SetWaitHook(void (*hook)(int why, std::uint32_t microseconds)) { g_wait_hook.store(hook); }
 
 }  // namespace ps2gpu

@@ -2239,6 +2239,12 @@ bool StartGpuRenderer(std::string* error, GpuMode mode, bool show) {
     const char* threaded = std::getenv("PS2HOST_GPU_THREAD");
     if (!threaded || std::strcmp(threaded, "0") != 0)
         bridge.renderer = ps2gpu::MakeThreadedGsRenderer(std::move(bridge.renderer));
+    // Flight B: each wait for the GPU over 1 ms - why (the drain reasons;
+    // 13 the queue full) and its microseconds: a slowdown that is the GPU's.
+    if (flight::On())
+        ps2gpu::SetWaitHook([](int why, std::uint32_t microseconds) {
+            if (microseconds >= 1000) flight::Event('B', u32(why), microseconds);
+        });
     g_bridge = &bridge;
     OpenTexturePack();
     bridge.primary = mode == GpuMode::Primary;
