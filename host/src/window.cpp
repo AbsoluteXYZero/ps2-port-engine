@@ -307,6 +307,8 @@ bool TakeHostMouse(HostMouseState* state) {
         state->pressed = m.pressed;
         state->wheel = m.wheel;
         state->moved = m.moved;
+        state->dx = m.dx;
+        state->dy = m.dy;
         return true;
     }
 #endif
@@ -341,6 +343,14 @@ void SetHostCursor(const u32* rgba, u32 width, u32 height, u32 hot_x, u32 hot_y)
 void ShowHostCursor(bool on) {
 #ifdef PS2HOST_VULKAN
     if (g_display) g_display->ShowGameCursor(on);
+#else
+    (void)on;
+#endif
+}
+
+void CaptureHostMouse(bool on) {
+#ifdef PS2HOST_VULKAN
+    if (g_display) g_display->CaptureMouse(on);
 #else
     (void)on;
 #endif

@@ -460,8 +460,12 @@ struct HostMouseState {
     u32 held = 0, pressed = 0;
     float wheel = 0.0f;
     bool moved = false;
+    float dx = 0.0f, dy = 0.0f;     // relative motion since the last call (mouse look)
 };
 bool TakeHostMouse(HostMouseState* state);
+/* Mouse look: the pointer held to the window and hidden while on (and the
+   window has the focus), its motion in TakeHostMouse's dx, dy. */
+void CaptureHostMouse(bool on);
 /* The game's own pointer (RGBA pixels, rows top-down, clicking at hot_x,
    hot_y), scaled with the window; shown while ShowHostCursor(true), the
    system's otherwise (hidden in fullscreen). */

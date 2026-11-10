@@ -196,6 +196,7 @@ public:
         mouse_.pressed = 0;
         mouse_.wheel = 0.0f;
         mouse_.moved = false;
+        mouse_.dx = mouse_.dy = 0.0f;
         return true;
     }
     void SetCursorArt(std::vector<std::uint32_t> rgba, std::uint32_t width, std::uint32_t height,
@@ -209,6 +210,7 @@ public:
         cursor_size_ = 0;                   // made again at the window's size
     }
     void ShowGameCursor(bool on) override { cursor_wanted_.store(on); }
+    void CaptureMouse(bool on) override { capture_wanted_.store(on); }
     void SetPresentObserver(PresentObserver observer) override {
         std::lock_guard<std::mutex> hold(paced_lock_);
         observer_ = std::move(observer);
@@ -219,6 +221,9 @@ private:
     // the window, in pixels, as the last present put it.
     std::mutex mouse_lock_;
     MouseState mouse_;
+    // CaptureMouse: wanted (any thread), and as set on the window (events').
+    std::atomic<bool> capture_wanted_{false};
+    bool capture_set_ = false;
     float mouse_px_ = 0.0f, mouse_py_ = 0.0f;   // the pointer, in the window's pixels
     std::atomic<std::int32_t> shown_x0_{0}, shown_y0_{0}, shown_w_{1}, shown_h_{1};
     void MouseAt(float x, float y);
@@ -1840,6 +1845,16 @@ bool VulkanDisplay::Pump() {
             }
         }
     }
+    // Mouse look (CaptureMouse): the pointer held and hidden while wanted and
+    // the window has the focus.
+    {
+        const bool focused = (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) != 0;
+        const bool capture = capture_wanted_.load() && focused;
+        if (capture != capture_set_) {
+            SDL_SetWindowRelativeMouseMode(window_, capture);
+            capture_set_ = capture;
+        }
+    }
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) closed_ = true;
@@ -1857,7 +1872,12 @@ bool VulkanDisplay::Pump() {
                 SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK))
                 capture_ = true;
         }
-        if (e.type == SDL_EVENT_MOUSE_MOTION) MouseAt(e.motion.x, e.motion.y);
+        if (e.type == SDL_EVENT_MOUSE_MOTION) {
+            MouseAt(e.motion.x, e.motion.y);
+            std::lock_guard<std::mutex> hold(mouse_lock_);
+            mouse_.dx += e.motion.xrel;
+            mouse_.dy += e.motion.yrel;
+        }
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
             MouseAt(e.button.x, e.button.y);
             const int bit = e.button.button == SDL_BUTTON_LEFT ? 0 : e.button.button == SDL_BUTTON_MIDDLE ? 1
