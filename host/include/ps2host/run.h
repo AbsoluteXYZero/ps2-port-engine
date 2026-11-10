@@ -383,6 +383,12 @@ void QuitGame();
    it. A copy - the guest's packets stay as the game wrote them - on the EE
    thread, in order. Widescreen: a port places its HUD in a wider picture. */
 void SetPath2Filter(std::function<void(u32* words, u32 count, u32 from)> filter);
+/* A port's hand in what VU1 kicks to the GS (XGKICK, PATH1): each block (a
+   GIF tag and its data, in runs up to where VU memory wraps), on the thread
+   that runs VU1 (VIF1's worker, or the EE's). True takes it: the GS never
+   sees it, and the port may send words of its own in its place (GsWords on
+   path 1, in order). A movie drawn as a point a pixel, drawn as one image. */
+void SetPath1Filter(std::function<bool(const u32* words, u32 count)> filter);
 /* The window's display, null when there is none (or no Vulkan one). */
 ps2gpu::Display* WindowDisplay();
 /* What the window shows instead of the software GS's picture (BGRA, as

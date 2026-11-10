@@ -479,9 +479,11 @@ void SetFrameDumps(const std::string& dir, int every, int limit, u64 from) {
 namespace {
 long long g_trace_frame = -1;
 std::function<void(u32*, u32, u32)> g_path2_filter;    // SetPath2Filter
+std::function<bool(const u32*, u32)> g_path1_filter;   // SetPath1Filter
 }  // namespace
 
 void SetPath2Filter(std::function<void(u32* words, u32 count, u32 from)> filter) { g_path2_filter = std::move(filter); }
+void SetPath1Filter(std::function<bool(const u32* words, u32 count)> filter) { g_path1_filter = std::move(filter); }
 
 void SetGsTraceFrame(long long frame) { g_trace_frame = frame; }
 
@@ -910,7 +912,10 @@ void InstallDevices() {
     Vif1().double_buffered = true;
     Vif0().vu = &Vu0();
     Vu1().on_kick = [](u64 low, u64 high) { GsQword(1, low, high); };
-    Vu1().on_kick_block = [](const u32* words, u32 count) { GsWords(1, words, count); };
+    Vu1().on_kick_block = [](const u32* words, u32 count) {
+        if (g_path1_filter && g_path1_filter(words, count)) return;     // taken by the port (SetPath1Filter)
+        GsWords(1, words, count);
+    };
     // The GS's privileged registers: what is displayed. A 64-bit store reaches
     // both words; each passes the whole register on.
     for (u32 reg : {0x12000000u, 0x12000020u, 0x12000070u, 0x12000080u, 0x12000090u, 0x120000A0u, 0x120000E0u}) {
