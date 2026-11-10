@@ -147,7 +147,8 @@ std::vector<std::string> PlayArguments(const char* self) {
     const std::string flight_ring = (here / "flight_last.txt").string();
     return {self, "--disc", disc, "--memcard", (here / "memcard").string(), "--window", "--gpu",
             "--audio", "--timeout", "315360000",     // ten years
-            "--vu-record-missing", vu_missing, "--flight-ring", flight_ring};
+            "--vu-record-missing", vu_missing, "--flight-ring", flight_ring,
+            "--hang-dump", (here / "hang.dmp").string()};
 #else
     return {self};
 #endif

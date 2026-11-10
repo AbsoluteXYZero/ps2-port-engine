@@ -146,6 +146,7 @@ struct Options {
     std::string vu_record;         /* --vu-record: the microprograms run, for vurecomp.py */
     std::string vu_record_missing; /* --vu-record-missing: only those without compiled code */
     std::string flight_ring;       /* --flight-ring: the last 60 s of flight lines, written here */
+    std::string hang_dump;         /* --hang-dump: no frame for 10 s, every thread's stack here */
     bool vu_interpret = false;     /* --vu-interpret: no compiled microprograms */
     bool vu_exact = false;         /* --vu-exact: VU1's exact flags even where the game defaults to fast */
     bool vu_fast = false;          /* --vu-fast: VU1 programs without MAC/STATUS readers skip those flags */

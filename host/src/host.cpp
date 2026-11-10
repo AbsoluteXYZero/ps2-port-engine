@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <dbghelp.h>
 
 #include <algorithm>
 #include <atomic>
@@ -657,6 +658,75 @@ void Report(const Options& options, const std::string& outcome) {
 
 namespace {
 
+/* --hang-dump (a player's run): no frame for 10 s - a host thread stuck, which
+   the flight recorder cannot show - and every thread's stack is written to
+   `path` (a minidump: cdb -z <file>, then ~*k), with the flight ring beside
+   it; once a hang. */
+class HangWatch {
+public:
+    explicit HangWatch(std::string path) : path_(std::move(path)) {
+        if (path_.empty()) return;
+        thread_ = std::thread([this] {
+            u64 last = EeFrames();
+            int still = 0;
+            bool dumped = false;
+            // PS2HOST_HANG_TEST=1: one dump 2 s in, frames or not (to check the dump).
+            const char* test_text = std::getenv("PS2HOST_HANG_TEST");
+            int test_seconds = test_text && test_text[0] == '1' ? 2 : -1;
+            std::unique_lock<std::mutex> lock(mutex_);
+            while (!done_.wait_for(lock, std::chrono::seconds(1), [this] { return finished_; })) {
+                const u64 now = EeFrames();
+                if (test_seconds > 0 && --test_seconds == 0) {
+                    Dump(now);
+                    continue;
+                }
+                if (now != last) {
+                    last = now;
+                    still = 0;
+                    dumped = false;
+                    continue;
+                }
+                if (++still < 10 || dumped) continue;
+                dumped = true;
+                Dump(now);
+            }
+        });
+    }
+    ~HangWatch() {
+        if (!thread_.joinable()) return;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            finished_ = true;
+        }
+        done_.notify_all();
+        thread_.join();
+    }
+
+private:
+    void Dump(u64 frame) {
+        const HANDLE file = CreateFileA(path_.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        bool written = false;
+        if (file != INVALID_HANDLE_VALUE) {
+            const auto kind = MINIDUMP_TYPE(MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory |
+                                            MiniDumpScanMemory);
+            written = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, kind, nullptr,
+                                        nullptr, nullptr) != FALSE;
+            CloseHandle(file);
+        }
+        flight::SaveRing(path_ + ".flight.txt");
+        std::fprintf(stderr, "[hang] no frame for 10 s at frame %llu: %s %s\n", (unsigned long long)frame,
+                     written ? "every thread's stack written to" : "could not write", path_.c_str());
+        std::fflush(nullptr);
+    }
+
+    std::string path_;
+    std::mutex mutex_;
+    std::condition_variable done_;
+    bool finished_ = false;
+    std::thread thread_;
+};
+
 // Stops a run that goes on too long, so it ends with a report rather than being
 // killed without one: the running context's loop budget is exhausted, and the
 // translated code stops at its next loop head (lifted::Tick) with the guest call
@@ -814,6 +884,7 @@ int Run(const Options& options) {
     lifted::Context c = NewContext();
     timeline::NameThread("EE");
     Watchdog watchdog(options.timeout_seconds);
+    HangWatch hang_watch(options.hang_dump);
     std::string outcome;
     int code = 2;
     try {
@@ -918,6 +989,7 @@ int Main(int argc, char** argv) {
         else if (arg == "--vu-record" && i + 1 < argc) options.vu_record = argv[++i];
         else if (arg == "--vu-record-missing" && i + 1 < argc) options.vu_record_missing = argv[++i];
         else if (arg == "--flight-ring" && i + 1 < argc) options.flight_ring = argv[++i];
+        else if (arg == "--hang-dump" && i + 1 < argc) options.hang_dump = argv[++i];
         else if (arg == "--vu-interpret") options.vu_interpret = true;
         else if (arg == "--vu-fast") options.vu_fast = true;
         else if (arg == "--vu-exact") options.vu_exact = true;
