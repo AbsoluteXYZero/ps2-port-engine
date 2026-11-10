@@ -1460,8 +1460,20 @@ void VulkanDisplay::SaveRecentPictures(const std::string& dir) {
     vkBindBufferMemory(device_, buffer, memory, 0);
     void* mapped = nullptr;
     vkMapMemory(device_, memory, 0, bytes, 0, &mapped);
+    // A pool of its own: the paced pictures' (copy_pool_) exists only once
+    // that path has run - a capture without it crashed here.
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    pci.queueFamilyIndex = family_;
+    if (vkCreateCommandPool(device_, &pci, nullptr, &pool) != VK_SUCCESS) {
+        vkUnmapMemory(device_, memory);
+        vkFreeMemory(device_, memory, nullptr);
+        vkDestroyBuffer(device_, buffer, nullptr);
+        return;
+    }
     VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    cai.commandPool = copy_pool_;
+    cai.commandPool = pool;
     cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cai.commandBufferCount = 1;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -1508,7 +1520,8 @@ void VulkanDisplay::SaveRecentPictures(const std::string& dir) {
             std::fclose(f);
         }
     }
-    vkFreeCommandBuffers(device_, copy_pool_, 1, &cmd);
+    vkFreeCommandBuffers(device_, pool, 1, &cmd);
+    vkDestroyCommandPool(device_, pool, nullptr);
     vkUnmapMemory(device_, memory);
     vkFreeMemory(device_, memory, nullptr);
     vkDestroyBuffer(device_, buffer, nullptr);
