@@ -980,6 +980,10 @@ int Main(int argc, char** argv) {
             return 64;
         }
     }
+    // PS2HOST_SAMPLE_GS=1: as --sample-gs, for a player's run (started with
+    // no arguments) - where the GS thread spends a slow scene's time.
+    if (const char* sample_gs = std::getenv("PS2HOST_SAMPLE_GS"); sample_gs && sample_gs[0] == '1')
+        options.sample = options.sample_gs = true;
     if (!options.vu_bench.empty()) {
         // With --sample, a hundred passes under the sampler and its report.
         if (options.sample) {
