@@ -5,6 +5,8 @@
 
 #include "spu2.h"
 
+#include "ps2host/flight.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -881,6 +883,7 @@ void Spu2::InputHalfBegun(Core& c) {
         hash = (hash ^ word) * 1099511628211ull;
     }
     ++c.input_halves;
+    flight::Event('H', u32(&c - cores_), half);
     if (!silent && hash == c.input_hash[half]) ++c.input_stale;
     c.input_hash[half] = hash;
     // PS2HOST_SPU_BLOCK_DUMP=<file>: each half of a block transfer's buffer,

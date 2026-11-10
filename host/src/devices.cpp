@@ -37,6 +37,7 @@
 #include <string>
 #include <vector>
 
+#include "ps2host/flight.h"
 #include "ps2host/dma.h"
 #include "ps2host/timeline.h"
 #ifdef PS2HOST_VULKAN
@@ -650,6 +651,7 @@ void FrameDone(u64 frame) {
     FrameTimes(frame);
     MusicBlank();
     timeline::Frame(frame);
+    flight::Frame(frame);
     SampleFrame(frame);
     Vu::SnapshotFrame(frame);
     // Time passes: unmasked, PATH3 sends what it still holds (in turn with

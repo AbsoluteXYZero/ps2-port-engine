@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "ps2host/flight.h"
 #include "ps2host/host.h"
 #include "ps2host/iop_vm.h"
 #include "ps2host/memory.h"
@@ -159,6 +160,7 @@ void Command(const std::vector<u8>& packet, const std::vector<u8>& data) {
             // rpc_number, send_size, receive, recv_size, rmode, server
             const u32 procedure = Word(packet, 32), receive = Word(packet, 40);
             const u32 receive_size = Word(packet, 44), server = Word(packet, 52);
+            flight::Event('R', server, procedure);
             if (iop::OwnsServer(server)) {
                 iop::RpcCall(server, procedure, Word(packet, 36), receive, receive_size, packet);
                 return;
@@ -277,6 +279,7 @@ bool DeliverIopReply() {
     if (!IopReplyPending()) return false;
     std::vector<u8> packet = std::move(iop.replies.front().packet);
     iop.replies.pop_front();
+    flight::Event('A');
     Memory& m = GuestMemory();
     m.WriteBytes(iop.receive_buffer, packet.data(), packet.size());
     RaiseDmac(kSif0Channel);

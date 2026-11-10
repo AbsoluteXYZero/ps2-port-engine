@@ -47,6 +47,7 @@
 
 #include "ps2host/host.h"
 #include "ps2host/timeline.h"
+#include "ps2host/flight.h"
 #include "ps2host/iop_vm.h"
 #include "ps2host/memory.h"
 #include "ps2host/run.h"
@@ -676,6 +677,7 @@ std::atomic<bool>& StopRequested() {
 }
 
 void RaiseDmac(u32 channel) {
+    flight::Event('D', channel);
     Scheduler& s = S();
     // The notes' keys and texts, made once a channel (a movie raises
     // channels 3 and 4 thousands of times a second).
@@ -707,6 +709,7 @@ void RaiseDmac(u32 channel) {
 }
 
 void RaiseIntc(u32 cause) {
+    flight::Event('I', cause);
     Scheduler& s = S();
     g_intc_stat.fetch_or(1u << cause, std::memory_order_relaxed);
     if (s.intc_mask & (1u << cause)) RunHandlers(s.handlers, cause);
@@ -1009,6 +1012,7 @@ void RunThreads(const lifted::Context& initial, u32 entry, s64 loop_budget) {
         ++next->runs;
         next->state = State::Running;
         s.running = &next->context;
+        flight::Event('T', next->id);
         SwitchToFiber(next->fiber);
         s.running = nullptr;
         s.current = nullptr;
