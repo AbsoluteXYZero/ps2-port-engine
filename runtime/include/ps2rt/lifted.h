@@ -254,6 +254,14 @@ constexpr PS2RT_VU_INLINE FmacForm AccumulatorFormOf(u32 index) {
     }
 }
 
+/* VNOP (0x2F) and VWAITQ (0x3B) of the second function table: Cop2Slow does
+   nothing for them (macro mode has no Q to wait for). */
+constexpr PS2RT_VU_INLINE bool IsCop2Nothing(u32 word) {
+    if ((word & 0x3F) < 0x3C) return false;
+    const u32 index = (word & 3) | ((word >> 4) & 0x7C);
+    return index == 0x2F || index == 0x3B;
+}
+
 constexpr PS2RT_VU_INLINE FmacForm FmacFormOf(u32 word) {
     const u32 funct = word & 0x3F;
     return funct < 0x3C ? Special1Form(funct) : AccumulatorFormOf((word & 3) | ((word >> 4) & 0x7C));
@@ -466,6 +474,10 @@ inline void MacroFmac(Context& c, u32 word, FmacForm f, bool flags) {
    left Cop2 out of line - the decode run every time, 2-3% of the EE). What it
    calls is the compiler's to place. */
 PS2RT_VU_INLINE void Cop2(Context& c, u32 word) {
+    // VNOP and VWAITQ change nothing: not through Cop2Slow (its rounding
+    // mode set and restored, its decode), at a constant word nothing at all.
+    // A function of Dirge of Cerberus' cutscenes (0x002F5B80) has 96 VNOPs.
+    if (IsCop2Nothing(word)) return;
 #if PS2RT_VU_SSE
     const FmacForm f = FmacFormOf(word);
     if (f.valid) {
@@ -479,6 +491,7 @@ PS2RT_VU_INLINE void Cop2(Context& c, u32 word) {
 /* The same arithmetic for the VU interpreter, which keeps its own flags with
    their pipeline timing: macro mode's stay out of its registers. */
 PS2RT_VU_INLINE void VuCop2(Context& c, u32 word) {
+    if (IsCop2Nothing(word)) return;
 #if PS2RT_VU_SSE
     const FmacForm f = FmacFormOf(word);
     if (f.valid) {
