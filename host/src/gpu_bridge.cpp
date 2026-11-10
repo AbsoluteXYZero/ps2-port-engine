@@ -2115,12 +2115,17 @@ bool PresentFromInside(ps2gpu::Display& display, u32 fbp, u32 fbw, u32 psm, u64 
     if (psm == gs::PSMCT16 || psm == gs::PSMCT16S) page_rows = 64;
     if (!page_rows || !fbw) return false;
     const u32 lines = std::min(gs::TheGs().ShownLines(), 448u);
-    for (const auto& [key, o] : g_bridge->owned) {
-        if (o.depth || o.stale || o.fbw != fbw || o.psm != psm || o.fbp >= fbp) continue;
+    for (auto& [key, o] : g_bridge->owned) {
+        if (o.depth || o.fbw != fbw || o.psm != psm || o.fbp >= fbp) continue;
         const u32 pages_down = fbp - o.fbp;
         if (pages_down % fbw != 0) continue;
         const u32 top = pages_down / fbw * page_rows;
         if (top + lines > o.height) continue;
+        // Stale (the CPU wrote its memory - DoC's pause screen uploads the
+        // lower field): brought up to date once, not shown from the CPU's
+        // picture every frame after (at 4x with vsync, ~6 ms of the GS
+        // thread a picture: the movie at half speed after a pause).
+        if (o.stale) Use(*g_bridge, o.fbp, o.fbw, o.psm, false, o.width, o.height, o.height);
         std::uint64_t image = 0;
         int layout = 0;
         u32 w = 0, h = 0;
@@ -2140,6 +2145,12 @@ void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
         std::uint64_t image = 0;
         int layout = 0;
         u32 w = 0, h = 0;
+        // A stale target brought up to date once (Use reloads it from memory)
+        // rather than the CPU's picture shown every frame.
+        if (found != g_bridge->owned.end() && found->second.stale) {
+            Owned& o = found->second;
+            Use(*g_bridge, o.fbp, o.fbw, o.psm, false, o.width, o.height, o.height);
+        }
         if (found != g_bridge->owned.end() && !found->second.stale &&
             g_bridge->renderer->DisplayTarget(fbp, fbw, psm, &image, &layout, &w, &h)) {
             // The target's own pixels, as many as the picture's 640x448 at the
