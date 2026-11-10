@@ -119,6 +119,7 @@ public:
     void Kick() override {
         Op(kKick, 0);
         End();
+        ++frames_issued_;
         Submit();               // the frame's end: the renderer's thread takes what is left now
         static const bool log = std::getenv("PS2HOST_GPU_THREAD_LOG") != nullptr;
         if (log && ++kicks_ % 60 == 0) {
@@ -282,6 +283,7 @@ public:
         const WaitTimer timer(0);
         Drain(0);
         inner_->SetScale(scale);
+        replacement_seen_.clear();                  // (asked again: safe either way)
         if (inner_->Scale() != scale_) {            // every image dropped
             targets_.clear();
             depths_.clear();
@@ -293,12 +295,30 @@ public:
                            std::uint32_t levels, const std::uint8_t* data, std::size_t bytes) override {
         const WaitTimer timer(1);
         Drain(1);
-        return inner_->UploadReplacement(id, format, width, height, levels, data, bytes);
+        const bool made = inner_->UploadReplacement(id, format, width, height, levels, data, bytes);
+        if (made) replacement_seen_[id] = frames_issued_;
+        return made;
     }
+    /* A replacement goes only when uploaded again (kept) or evicted at a
+       frame's end (Kick), and never one drawn this frame or the one before:
+       one known here this frame or the last - asked for at a use, so drawn -
+       is still there, answered without waiting for the queue. Dirge of
+       Cerberus' Xbox button icons asked once a draw: up to 425 ms of waits
+       in 300 frames. */
     bool HasReplacement(std::uint64_t id) const override {
+        static const bool cached = !(std::getenv("PS2HOST_GPU_REPLACEMENT_CACHE") &&
+                                     std::getenv("PS2HOST_GPU_REPLACEMENT_CACHE")[0] == '0');
+        const auto seen = replacement_seen_.find(id);
+        if (cached && seen != replacement_seen_.end() && frames_issued_ - seen->second < 2) {
+            seen->second = frames_issued_;
+            return true;
+        }
         const WaitTimer timer(2);
         Drain(2);
-        return inner_->HasReplacement(id);
+        const bool has = inner_->HasReplacement(id);
+        if (has) replacement_seen_[id] = frames_issued_;
+        else replacement_seen_.erase(id);
+        return has;
     }
     bool BlockCompression() const override {
         const WaitTimer timer(3);
@@ -583,6 +603,10 @@ private:
         "ReadTargetFull", "queue full"};
     mutable unsigned drains_[kWhys] = {};
     unsigned kicks_ = 0;
+    // HasReplacement's: frames ended (Kick) on the caller's side, and when
+    // each replacement was last known to be there.
+    std::uint64_t frames_issued_ = 0;
+    mutable std::unordered_map<std::uint64_t, std::uint64_t> replacement_seen_;
     // The caller's side.
     mutable std::vector<std::uint8_t> open_;
     GsDrawState last_;
