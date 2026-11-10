@@ -176,6 +176,9 @@ Thread* Find(u32 id) {
 // Give the processor back to the scheduler; returns when this thread runs again.
 void GiveWay() {
     Scheduler& s = S();
+    // Flight: a thread giving the processor back (or not: 0x100 in an
+    // interrupt, 0x200 with no current thread).
+    flight::Event('g', s.current ? s.current->id : 0u, (s.in_interrupt ? 0x100u : 0u) | (s.current ? 0u : 0x200u));
     if (s.in_interrupt || !s.current) return;     // handlers never block
     SwitchToFiber(s.host_fiber);
 }
@@ -301,6 +304,16 @@ bool g_paced = false;                   // SetPaced
 bool DeliverFrame() {
     Scheduler& s = S();
     ++s.frames;
+    // Flight: every thread's whole state, each frame - id, state (Dormant 0,
+    // Ready 1, Running 2, Waiting 3, Sleeping 4), suspended, priority, and the
+    // semaphore it waits on: nothing about the scheduler left to guess.
+    if (flight::On()) {
+        for (auto& [id, t] : s.threads) {
+            const u32 packed = (t->id & 0xFF) | ((u32(t->state) & 7) << 8) | (u32(t->suspended) << 11) |
+                               ((u32(t->priority) & 0xFF) << 16) | ((t->wakeups & 0xFF) << 24);
+            flight::Event('Z', packed, t->waiting_on);
+        }
+    }
     if (g_paced && s.virtual_time) {
         // No sooner than the display's next blank (NTSC's 59.94 a second): the
         // run stays exact, only slowed to where it can be played.
@@ -963,6 +976,18 @@ void RunThreads(const lifted::Context& initial, u32 entry, s64 loop_budget) {
         }
         DeliverPendingDmac();
         Thread* next = PickReady();
+        flight::Event('L', next ? next->id : 0u);       // Flight: each pass of the scheduler, its pick
+        if (!next && flight::On()) {
+            // Flight: nothing picked - the threads the scheduler would call
+            // ready, suspended or not (state counts: ready | suspended << 8).
+            u32 ready = 0, suspended = 0, states = 0;
+            for (auto& [id, t] : s.threads) {
+                if (t->state == State::Ready) ++ready;
+                if (t->suspended) ++suspended;
+                states = states * 8 + (u32(t->state) & 7);       // the last threads' states, 3 bits each
+            }
+            flight::Event('Q', ready | (suspended << 8), states);
+        }
         if (!next) {
             if (first.state == State::Dormant)
                 throw GuestExit{0};                 // the program's first thread returned
@@ -1079,6 +1104,12 @@ bool ThreadSyscall(lifted::Context& c, s32 number, u64& result) {
     Scheduler& s = S();
     Memory& m = GuestMemory();
     const u32 a0 = u32(c.r[4]), a1 = u32(c.r[5]);
+    // Flight: the thread kernel calls - which thread, which call, its first
+    // argument (sleep/wakeup, semaphores, priorities, suspend/resume).
+    if (flight::On()) {
+        const u32 caller = s.in_interrupt ? 0xFFu : (s.current ? s.current->id : 0u);
+        flight::Event('K', (caller << 16) | (u32(number) & 0xFFFF), a0);
+    }
     switch (number) {
         // The kernel's numbers (libkernl's stubs): SetAlarm 0xFC, ReleaseAlarm
         // 0xFD, iSetAlarm -0xFE, iReleaseAlarm -0xFF. Burnout 3's network RPC
@@ -1278,10 +1309,12 @@ bool ThreadSyscall(lifted::Context& c, s32 number, u64& result) {
                     taker = t.get();
             }
             if (taker) {
+                flight::Event('S', a0, 0x40000000u | taker->id);     // given to a waiting thread
                 MakeReady(*taker);
                 Preempt(*taker);
             } else {
                 found->second.count++;
+                flight::Event('S', a0, u32(found->second.count));    // the count it rose to
             }
             result = a0;
             return true;
@@ -1291,7 +1324,9 @@ bool ThreadSyscall(lifted::Context& c, s32 number, u64& result) {
             if (found == s.semaphores.end()) { result = u64(-1); return true; }
             if (found->second.count > 0) {
                 found->second.count--;
+                flight::Event('S', a0, 0x20000000u | u32(found->second.count));   // taken at once, count left
             } else if (s.current && !s.in_interrupt) {
+                flight::Event('S', a0, 0x80000000u | s.current->id);              // the thread blocks
                 s.current->state = State::Waiting;
                 s.current->waiting_on = a0;
                 s.current->queued = ++s.counter;

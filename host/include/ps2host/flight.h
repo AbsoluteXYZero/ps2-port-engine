@@ -26,6 +26,17 @@
  *       W path             ...and ended it
  *       P register value   the EE wrote a GS display register (PMODE 0, DISPFB1 70, DISPFB2 90...)
  *       X context offset   the GS took an XYOFFSET (context 1 or 2; x | y << 16, in pixels)
+ *       K who|call arg     a thread kernel call: the caller's thread (0xFF an interrupt) << 16 | the
+ *                          syscall number (16 bits, negative for i-calls), its first argument
+ *       S sema state       a semaphore: signal raised the count to state; 0x40000000|thread
+ *                          given to that waiting thread; WaitSema 0x20000000|count left
+ *                          (taken at once), 0x80000000|thread (that thread blocks)
+ *       Q ready|susp<<8 st  the scheduler found nothing to run: threads ready, suspended
+ *       Z packed waiting_on each frame, every thread: id | state<<8 | suspended<<11 |
+ *                          priority<<16 | wakeups<<24
+ *       Y how detail       a picture presented: 1 stale target reloaded, 2 target with a
+ *                          field blended, 3 target, 4 from inside a target, 5 software
+ *                          picture, 6 no target at the page; 0x80 set: refused/none
  */
 
 #ifndef PS2HOST_FLIGHT_H

@@ -62,6 +62,7 @@
 #define XXH_INLINE_ALL
 #include "xxhash.h"
 
+#include "ps2host/flight.h"
 #include "ps2host/gs.h"
 #include "ps2host/profile.h"
 #include "ps2host/run.h"
@@ -2149,6 +2150,7 @@ void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
         // rather than the CPU's picture shown every frame.
         if (found != g_bridge->owned.end() && found->second.stale) {
             Owned& o = found->second;
+            flight::Event('Y', 1, fbp);                         // a stale target reloaded
             Use(*g_bridge, o.fbp, o.fbw, o.psm, false, o.width, o.height, o.height);
         }
         if (found != g_bridge->owned.end() && !found->second.stale &&
@@ -2160,22 +2162,32 @@ void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
             // The upper field of two, blended with the lower (FieldBlendRow).
             const int blend_row = FieldBlendRow(found->second.height, lines, 0, k);
             if (due_ns && blend_row >= 0 && (lines * 2) * k <= h &&
-                display.PresentImageRowsAt(image, layout, 0, std::min(w, 640u * k), lines * k, due_ns, blend_row))
+                display.PresentImageRowsAt(image, layout, 0, std::min(w, 640u * k), lines * k, due_ns, blend_row)) {
+                flight::Event('Y', 2, fbp | (w << 16));             // the target, a field blended
                 return;
-            if (due_ns) display.PresentImageAt(image, layout, std::min(w, 640u * k), std::min(h, lines * k), due_ns);
-            else display.PresentImage(image, layout, std::min(w, 640u * k), std::min(h, lines * k));
+            }
+            bool shown = false;
+            if (due_ns) shown = display.PresentImageAt(image, layout, std::min(w, 640u * k), std::min(h, lines * k), due_ns);
+            else shown = display.PresentImage(image, layout, std::min(w, 640u * k), std::min(h, lines * k));
+            flight::Event('Y', shown ? 3 : 0x83, fbp | (w << 16));     // the target (0x80: refused)
             return;
         }
+        if (found == g_bridge->owned.end()) flight::Event('Y', 6, fbp);   // no target at the page shown
         // No target starts at the page shown, but one may hold it lower down:
         // a game that draws two half-height frames into one target and shows
         // each in turn (Dirge of Cerberus's field mode: 640x448, shown from
         // line 0 and line 224). Shown from that row on the GPU; without this
         // every other picture came back to the CPU, late and drawn another way.
-        if (due_ns && PresentFromInside(display, fbp, fbw, psm, due_ns)) return;
+        if (due_ns && PresentFromInside(display, fbp, fbw, psm, due_ns)) {
+            flight::Event('Y', 4, fbp);                          // from inside a target above it
+            return;
+        }
     }
     std::vector<u32> pixels;
     u32 w = 0, h = 0;
-    if (gs::TheGs().Picture(&pixels, &w, &h)) display.Present(pixels.data(), w, h);
+    const bool picture = gs::TheGs().Picture(&pixels, &w, &h);
+    flight::Event('Y', picture ? 5 : 0x85, w | (h << 16));        // the software picture (0x80: none)
+    if (picture) display.Present(pixels.data(), w, h);
 }
 
 /* The texture pack (texture_pack.h): the "texture pack" folder beside the PC
