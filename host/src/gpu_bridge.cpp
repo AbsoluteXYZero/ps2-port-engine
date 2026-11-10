@@ -622,13 +622,20 @@ void TransferDone(Bridge& b) {
     b.transfer_begin = b.transfer_end = 0;
     if (begin >= end) return;
     bool marked = false;
+    u32 marked_count = 0, gpu_newer = 0;
     for (u32 i = begin; i < end; ++i) {
         const bool written = b.transfer_cover.empty() || b.transfer_cover[i - from] != 0;
         if (written && b.blocks[i] == Bridge::kSame) {
             b.blocks[i] = Bridge::kCpuNewer;
             marked = true;
+            ++marked_count;
         }
+        if (written && b.blocks[i] == Bridge::kGpuNewer) ++gpu_newer;
     }
+    // Flight: where an image transfer's blocks went - marked the CPU's (the
+    // GPU reloads them), or left the GPU's (patched in, or not at all).
+    if (flight::On())
+        flight::Event('U', begin | (end << 16), marked_count | (gpu_newer << 16));
     b.transfer_cover.clear();
     if (!marked) return;
     ++g_mutations;
