@@ -379,6 +379,10 @@ void Coherent(Bridge& b, u32 begin, u32 end, bool to_gpu) {
             // The CPU waits for the GPU here: on the profiler's timeline, by why.
             static const char* const kWhy[3] = {"GPU to CPU: a texture", "GPU to CPU: a read", "GPU to CPU: a write"};
             const u64 from = timeline::On() ? timeline::Now() : 0;
+            // Flight O: blocks i-j back to the CPU, why (0 a texture, 1 a read,
+            // 2 a write) and the last image transfer's base (bp << 8).
+            if (flight::On())
+                flight::Event('O', i | (j << 16), u32(b.cause) | (u32(gs::TheGs().last_transfer.bp) << 8));
             b.renderer->MemoryRead(i, j, bytes + std::size_t(i) * 256);
             if (from) timeline::Span(kWhy[b.cause], from, timeline::Now());
             static const bool log_writes = std::getenv("PS2HOST_GPU_WRITE_LOG") != nullptr;
