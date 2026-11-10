@@ -2211,6 +2211,7 @@ bool PresentFromInside(ps2gpu::Display& display, u32 fbp, u32 fbw, u32 psm, u64 
 }
 
 void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
+    NotePictureShown();
     u32 fbp = 0, fbw = 0, psm = 0;
     if (g_bridge && gs::TheGs().Displayed(&fbp, &fbw, &psm)) {
         NoteShown(fbp);                                     // (FieldBlendRow: fields alternating)

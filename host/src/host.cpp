@@ -657,6 +657,13 @@ void Report(const Options& options, const std::string& outcome) {
 }  // namespace
 
 namespace {
+std::atomic<u64> g_pictures_shown{0};
+}  // namespace
+
+void NotePictureShown() { g_pictures_shown.fetch_add(1, std::memory_order_relaxed); }
+u64 PicturesShown() { return g_pictures_shown.load(std::memory_order_relaxed); }
+
+namespace {
 
 /* --hang-dump (a player's run): no frame for 10 s - a host thread stuck, which
    the flight recorder cannot show - and every thread's stack is written to
@@ -670,6 +677,12 @@ public:
             u64 last = EeFrames();
             int still = 0;
             bool dumped = false;
+            // Pictures too: the frames moving on while the window gets none
+            // (the GS thread stopped - Zero's start of Dirge of Cerberus,
+            // frozen on the startup movie, frames to 894, pictures to ~380).
+            u64 last_pictures = PicturesShown();
+            int pictures_still = 0;
+            bool pictures_dumped = false;
             // PS2HOST_HANG_TEST=1: one dump 2 s in, frames or not (to check the dump).
             const char* test_text = std::getenv("PS2HOST_HANG_TEST");
             int test_seconds = test_text && test_text[0] == '1' ? 2 : -1;
@@ -679,6 +692,16 @@ public:
                 if (test_seconds > 0 && --test_seconds == 0) {
                     Dump(now);
                     continue;
+                }
+                const u64 pictures = PicturesShown();
+                if (pictures != last_pictures || pictures == 0) {
+                    last_pictures = pictures;
+                    pictures_still = 0;
+                    pictures_dumped = false;
+                } else if (now != last && ++pictures_still >= 10 && !pictures_dumped) {
+                    pictures_dumped = true;
+                    std::fprintf(stderr, "[hang] frames go on, no picture shown for 10 s\n");
+                    Dump(now);
                 }
                 if (now != last) {
                     last = now;

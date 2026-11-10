@@ -469,6 +469,10 @@ void CaptureHostMouse(bool on);
 /* The window's last pictures shown (about two seconds) into `dir`, with a
    capture (devices.cpp). */
 void SaveRecentHostPictures(const std::string& dir);
+/* Pictures handed to the window so far (the hang watch: frames going on
+   while none is shown is a stuck GS thread). */
+void NotePictureShown();
+u64 PicturesShown();
 /* The game's own pointer (RGBA pixels, rows top-down, clicking at hot_x,
    hot_y), scaled with the window; shown while ShowHostCursor(true), the
    system's otherwise (hidden in fullscreen). */
