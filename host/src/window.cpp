@@ -305,6 +305,8 @@ void HostRumble(u8 large, u8 small) {
 
 bool TakeHostMouse(HostMouseState* state) {
     if (ScriptedMouse(state)) return true;      // --mouse
+    bool ok = false;
+    if (ReplayedMouse(state, &ok)) return ok;   // --replay-input's
 #ifdef PS2HOST_VULKAN
     ps2gpu::Display::MouseState m;
     if (g_display && g_display->TakeMouse(&m)) {
@@ -317,11 +319,12 @@ bool TakeHostMouse(HostMouseState* state) {
         state->moved = m.moved;
         state->dx = m.dx;
         state->dy = m.dy;
-        return true;
+        ok = true;
     }
 #endif
-    (void)state;
-    return false;
+    if (!ok) *state = HostMouseState{};
+    RecordMouse(ok, *state);                    // --record-input's
+    return ok;
 }
 
 // The game's pointer (SetHostCursor), kept for a window opened after it is set.

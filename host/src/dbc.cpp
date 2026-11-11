@@ -714,9 +714,66 @@ bool ScriptedKeyDown(int key) {
 
 bool KeysScripted() { return !KeyScript().empty(); }
 
+// The mouse with them (<path>.mouse): what each TakeHostMouse answered - mouse
+// look turns the camera by it, outside the pad's report - keyed by the frame
+// and the call's place in it, written only when it differs from the call
+// before; a replay gives each call what it was given.
+std::FILE* g_mouse_record = nullptr;
+struct MouseLine {
+    u64 key = 0;
+    bool ok = false;
+    HostMouseState state;
+};
+std::vector<MouseLine> g_mouse_replay;
+std::size_t g_mouse_next = 0;
+bool g_mouse_replaying = false;
+MouseLine g_mouse_last;
+u64 g_mouse_frame = ~0ull;
+u32 g_mouse_call = 0;
+
+u64 MouseKey() {
+    if (g_mouse_frame != g_frame) {
+        g_mouse_frame = g_frame;
+        g_mouse_call = 0;
+    }
+    return g_frame * 64 + std::min(g_mouse_call++, 63u);
+}
+
+bool SameMouse(const MouseLine& a, bool ok, const HostMouseState& s) {
+    const HostMouseState& t = a.state;
+    return a.ok == ok && t.over == s.over && t.x == s.x && t.y == s.y && t.held == s.held &&
+           t.pressed == s.pressed && t.wheel == s.wheel && t.moved == s.moved && t.dx == s.dx && t.dy == s.dy;
+}
+
 bool RecordInput(const std::string& path) {
     g_record = std::fopen(path.c_str(), "w");
+    g_mouse_record = std::fopen((path + ".mouse").c_str(), "w");
     return g_record != nullptr;
+}
+
+void RecordMouse(bool ok, const HostMouseState& s) {
+    if (!g_mouse_record) return;
+    const u64 key = MouseKey();
+    if (SameMouse(g_mouse_last, ok, s)) return;
+    // Floats as hex (%a): read back to the bit.
+    std::fprintf(g_mouse_record, "%llu %d %d %a %a %u %u %a %d %a %a\n", (unsigned long long)key, ok ? 1 : 0,
+                 s.over ? 1 : 0, double(s.x), double(s.y), unsigned(s.held), unsigned(s.pressed), double(s.wheel),
+                 s.moved ? 1 : 0, double(s.dx), double(s.dy));
+    std::fflush(g_mouse_record);
+    g_mouse_last.ok = ok;
+    g_mouse_last.state = s;
+}
+
+bool ReplayedMouse(HostMouseState* state, bool* ok) {
+    if (!g_mouse_replaying) return false;
+    const u64 key = MouseKey();
+    while (g_mouse_next < g_mouse_replay.size() && g_mouse_replay[g_mouse_next].key <= key) {
+        g_mouse_last = g_mouse_replay[g_mouse_next];
+        ++g_mouse_next;
+    }
+    *ok = g_mouse_last.ok;
+    *state = g_mouse_last.state;
+    return true;
 }
 
 bool ReplayInput(const std::string& path) {
@@ -739,6 +796,34 @@ bool ReplayInput(const std::string& path) {
     }
     std::fclose(file);
     g_replaying = true;
+    // The mouse's, when the session had one recorded.
+    if (std::FILE* mouse = std::fopen((path + ".mouse").c_str(), "r")) {
+        char text[512];
+        while (std::fgets(text, sizeof text, mouse)) {
+            unsigned long long key = 0;
+            int ok = 0, over = 0, moved = 0;
+            double x = 0, y = 0, wheel = 0, dx = 0, dy = 0;
+            unsigned held = 0, pressed = 0;
+            if (std::sscanf(text, "%llu %d %d %la %la %u %u %la %d %la %la", &key, &ok, &over, &x, &y, &held, &pressed,
+                            &wheel, &moved, &dx, &dy) != 11)
+                continue;
+            MouseLine m;
+            m.key = key;
+            m.ok = ok != 0;
+            m.state.over = over != 0;
+            m.state.x = float(x);
+            m.state.y = float(y);
+            m.state.held = held;
+            m.state.pressed = pressed;
+            m.state.wheel = float(wheel);
+            m.state.moved = moved != 0;
+            m.state.dx = float(dx);
+            m.state.dy = float(dy);
+            g_mouse_replay.push_back(m);
+        }
+        std::fclose(mouse);
+        g_mouse_replaying = true;
+    }
     return !g_replay.empty();
 }
 

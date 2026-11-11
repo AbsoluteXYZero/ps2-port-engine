@@ -570,6 +570,10 @@ void SetKeyboardMapper(u16 (*mapper)());
    turned up or down, then. With any, the window's own mouse is not read. */
 bool ScriptMouse(const std::string& spec);
 bool ScriptedMouse(HostMouseState* state);
+/* --record-input / --replay-input's mouse (dbc.cpp): each TakeHostMouse's
+   answer recorded, or given back as recorded (true: replaying). */
+void RecordMouse(bool ok, const HostMouseState& state);
+bool ReplayedMouse(HostMouseState* state, bool* ok);
 /* Real time: vertical blanks that came while the last was still undelivered (threads.cpp). */
 u64 LostVblanks();
 /* Real time: how long the EE has slept with every thread waiting - its

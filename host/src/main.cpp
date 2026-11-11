@@ -3,8 +3,10 @@
  * table engine/tools/port.py generates) and its overrides; the rest is shared.
  */
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <ctime>
 #include <fcntl.h>
 #include <filesystem>
 #include <io.h>
@@ -155,10 +157,43 @@ std::vector<std::string> PlayArguments(const char* self) {
                        profile.find_first_of("\\/:*?\"<>|.") == std::string::npos;
     if (plain) card += "_" + profile;
     std::fprintf(stderr, "[port] save profile %s (%s)\n", plain ? profile.c_str() : "Default", card.c_str());
-    return {self, "--disc", disc, "--memcard", (here / card).string(), "--window", "--gpu",
-            "--audio", "--timeout", "315360000",     // ten years
-            "--vu-record-missing", vu_missing, "--flight-ring", flight_ring,
-            "--hang-dump", (here / "hang.dmp").string()};
+    std::vector<std::string> arguments = {self, "--disc", disc, "--memcard", (here / card).string(), "--window", "--gpu",
+                                          "--audio", "--timeout", "315360000",     // ten years
+                                          "--vu-record-missing", vu_missing, "--flight-ring", flight_ring,
+                                          "--hang-dump", (here / "hang.dmp").string()};
+    // record_play (for testing): the session played in virtual time paced to
+    // the clock - the same presses on the same frames give the same game -
+    // its presses recorded, with the card and the settings as they were at
+    // its start, into recordings/<date-time>/: any bug met is replayed
+    // exactly, after the fact (--virtual-time --replay-input, from those
+    // copies). The newest 10 are kept.
+    if (ps2host::SettingOn("record_play", false)) {
+        namespace fs = std::filesystem;
+        std::error_code error;
+        const fs::path recordings = here / "recordings";
+        char stamp[32] = "";
+        const std::time_t now = std::time(nullptr);
+        std::tm local{};
+        localtime_s(&local, &now);
+        std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &local);
+        const fs::path session = recordings / stamp;
+        fs::create_directories(session, error);
+        fs::copy(here / card, session / "memcard", fs::copy_options::recursive, error);
+        fs::copy_file(here / "pc_settings.ini", session / "pc_settings.ini", fs::copy_options::overwrite_existing, error);
+        std::vector<fs::path> old;
+        for (const auto& entry : fs::directory_iterator(recordings, error))
+            if (entry.is_directory()) old.push_back(entry.path());
+        std::sort(old.begin(), old.end());
+        for (std::size_t i = 0; i + 10 < old.size(); ++i) fs::remove_all(old[i], error);
+        // The GS on the EE's thread: on its own it raises FINISH when the
+        // machine's timing lets it, and two runs part (the title by frame
+        // 680 or 683). Inline they repeat to the picture; DoC's heaviest
+        // gameplay then runs at 51-57 pictures a second (2x or 4x).
+        arguments.insert(arguments.end(), {"--virtual-time", "--paced", "--gs-inline", "--record-input",
+                                           (session / "input.txt").string()});
+        std::fprintf(stderr, "[port] recording this session (record_play): %s\n", session.string().c_str());
+    }
+    return arguments;
 #else
     return {self};
 #endif
