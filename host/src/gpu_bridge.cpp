@@ -2521,7 +2521,7 @@ bool StartGpuRenderer(std::string* error, GpuMode mode, bool show) {
             PresentWaiting();               // the last frame's, nothing having moved it on
             GpuShadowFrame(frame, std::string());
             // The internal resolution, between frames (the GS thread's).
-            const u32 scale = WantedScale(WindowDisplay());
+            const u32 scale = RecordedScale(frame, WantedScale(WindowDisplay()));
             if (scale != g_bridge->renderer->Scale()) Rescale(*g_bridge, scale);
             g_present_frame = frame;
             g_present_waits = true;

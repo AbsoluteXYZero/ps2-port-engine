@@ -575,6 +575,9 @@ bool ScriptedMouse(HostMouseState* state);
 void RecordMouse(bool ok, const HostMouseState& state);
 /* Whether this run's input is being recorded (--record-input). */
 bool InputRecording();
+/* The internal resolution for this frame: `wanted` recorded when it changes
+   (--record-input), or the recorded one given back (--replay-input). */
+u32 RecordedScale(u64 frame, u32 wanted);
 bool ReplayedMouse(HostMouseState* state, bool* ok);
 /* Real time: vertical blanks that came while the last was still undelivered (threads.cpp). */
 u64 LostVblanks();

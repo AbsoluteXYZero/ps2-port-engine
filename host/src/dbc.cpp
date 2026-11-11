@@ -745,13 +745,41 @@ bool SameMouse(const MouseLine& a, bool ok, const HostMouseState& s) {
            t.pressed == s.pressed && t.wheel == s.wheel && t.moved == s.moved && t.dx == s.dx && t.dy == s.dy;
 }
 
+std::string g_record_path;
+
 bool RecordInput(const std::string& path) {
+    g_record_path = path;
     g_record = std::fopen(path.c_str(), "w");
     g_mouse_record = std::fopen((path + ".mouse").c_str(), "w");
     return g_record != nullptr;
 }
 
 bool InputRecording() { return g_record != nullptr; }
+
+// The internal resolution with them (<path>.scale): each change, by frame -
+// a window maximized mid-game (the resolution setting at the screen's)
+// changes it, and a replay must change it at the same frame.
+std::FILE* g_scale_record = nullptr;
+std::vector<std::pair<u64, u32>> g_scale_replay;
+u32 g_scale_last = 0;
+
+u32 RecordedScale(u64 frame, u32 wanted) {
+    if (!g_scale_replay.empty()) {
+        u32 scale = wanted;
+        for (const auto& [at, s] : g_scale_replay)
+            if (at <= frame) scale = s;
+        return scale;
+    }
+    if (g_record && wanted != g_scale_last) {
+        if (!g_scale_record) g_scale_record = std::fopen((g_record_path + ".scale").c_str(), "w");
+        if (g_scale_record) {
+            std::fprintf(g_scale_record, "%llu %u\n", (unsigned long long)frame, unsigned(wanted));
+            std::fflush(g_scale_record);
+        }
+        g_scale_last = wanted;
+    }
+    return wanted;
+}
 
 void RecordMouse(bool ok, const HostMouseState& s) {
     if (!g_mouse_record) return;
@@ -825,6 +853,13 @@ bool ReplayInput(const std::string& path) {
         }
         std::fclose(mouse);
         g_mouse_replaying = true;
+    }
+    // The internal resolution's changes, when the session had them recorded.
+    if (std::FILE* scales = std::fopen((path + ".scale").c_str(), "r")) {
+        unsigned long long frame = 0;
+        unsigned scale = 0;
+        while (std::fscanf(scales, "%llu %u", &frame, &scale) == 2) g_scale_replay.emplace_back(frame, scale);
+        std::fclose(scales);
     }
     return !g_replay.empty();
 }
