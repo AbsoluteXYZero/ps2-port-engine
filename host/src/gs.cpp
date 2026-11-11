@@ -473,6 +473,18 @@ void Gs::ReadTransfer(u8* out, u32 bytes) {
     }
 }
 
+std::vector<u8> Gs::ReadRest() {
+    std::vector<u8> rest;
+    const u32 w = Bits(trxreg_, 0, 12), h = Bits(trxreg_, 32, 12);
+    if (!w || !h || trxdir_ != 1) return rest;
+    while (trx_y_ < h) {
+        u8 qword[16];
+        ReadTransfer(qword, 16);
+        rest.insert(rest.end(), qword, qword + 16);
+    }
+    return rest;
+}
+
 void Gs::LocalToLocal() {
     Finish();
     Timed timed(Section::GsUpload);

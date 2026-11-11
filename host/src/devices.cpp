@@ -32,6 +32,7 @@
 #include <functional>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <memory>
 #include <string>
@@ -310,6 +311,65 @@ std::shared_ptr<ChainCopy> NewChainCopy() {
 // The words copied for VIF1's worker (Walk), for the frames line.
 u64 g_chain_words = 0;
 
+// The late_readback setting (off unless set; a game's port may turn it on):
+// a read-back from GS memory answered with the last one finished to the same
+// place and of the same size - a frame or so old - while this one is done on
+// the GS thread at its place in the stream, for the next. Otherwise the EE
+// waits for VIF1's worker, the GS thread and the GPU to finish all before it:
+// DoC's gameplay reads two small depth boxes back a frame (a light's
+// visibility, by their look), 14% of the EE's time waiting. Not as the
+// console: the game sees the boxes a frame late. Only in real time, with the
+// GS and VIF1 on threads of their own (a --virtual-time run stays exact).
+// A game reads all but the transfer's last quadwords by DMA, the rest through
+// VIF1's FIFO (DoC: 5 of a box's 221): those are answered late as well.
+struct LateReads {
+    std::vector<u8> answer;                             // the newest finished
+    std::vector<u8> answer_rest;                        // ...and what the FIFO gave after it
+    std::deque<std::shared_ptr<GsLateRead>> queued;     // oldest first
+};
+std::map<u64, LateReads> g_late_reads;                  // by (place, size)
+std::deque<u8> g_fifo_rest;                             // what the FIFO gives next, read already
+
+bool LateReadBack() {
+    static const bool on = Setting("late_readback", "off") == "on";
+    return on && Vif1Async() && GsThreaded();
+}
+
+u64 LateKey(u32 madr, std::size_t bytes) { return u64(madr) << 32 | u64(bytes); }
+
+bool AnsweredLate(u32 madr, std::vector<u8>& bytes) {
+    if (!LateReadBack()) return false;
+    LateReads& reads = g_late_reads[LateKey(madr, bytes.size())];
+    // The newest finished read becomes the answer; older ones are dropped.
+    for (std::size_t i = reads.queued.size(); i-- > 0;) {
+        if (!reads.queued[i]->done.load(std::memory_order_acquire)) continue;
+        reads.answer = std::move(reads.queued[i]->data);
+        reads.answer_rest = std::move(reads.queued[i]->rest);
+        reads.queued.erase(reads.queued.begin(), reads.queued.begin() + std::ptrdiff_t(i) + 1);
+        break;
+    }
+    // Nothing to answer with yet: this one exact, waited for.
+    if (reads.answer.size() != bytes.size()) return false;
+    std::memcpy(bytes.data(), reads.answer.data(), bytes.size());
+    g_fifo_rest.assign(reads.answer_rest.begin(), reads.answer_rest.end());
+    auto read = std::make_shared<GsLateRead>();
+    read->data.resize(bytes.size());
+    reads.queued.push_back(read);
+    // In order behind what VIF1's worker still has (the transfer's registers).
+    Vif1Run([read] { GsReadInto(read); });
+    return true;
+}
+
+// A read waited for (the GS synced): the transfer's rest read now too, for the
+// FIFO to give, and both kept as the answer for the next of its kind.
+void KeepForLate(u32 madr, const std::vector<u8>& bytes) {
+    if (!LateReadBack()) return;
+    LateReads& reads = g_late_reads[LateKey(madr, bytes.size())];
+    reads.answer = bytes;
+    reads.answer_rest = gs::TheGs().ReadRest();
+    g_fifo_rest.assign(reads.answer_rest.begin(), reads.answer_rest.end());
+}
+
 // Walks a started transfer and leaves the registers as it would; returns a
 // note (when `describe`: a transfer is noted only the first time).
 std::string Walk(const Channel& ch, u32 chcr, bool describe) {
@@ -319,11 +379,14 @@ std::string Walk(const Channel& ch, u32 chcr, bool describe) {
     // VIF1 with DIR 0 runs the other way: what the GS sends back (TRXDIR 1),
     // into memory at MADR. Everything queued before it lands first.
     if (ch.base == kVif1Base && !(chcr & 1)) {
-        JoinVif1();
-        SyncGs();
         const u32 madr = u32(m.Read(ch.base + kMadr, 4)), qwc = u32(m.Read(ch.base + kQwc, 4));
         std::vector<u8> bytes(std::size_t(qwc) * 16);
-        gs::TheGs().ReadTransfer(bytes.data(), u32(bytes.size()));
+        if (!AnsweredLate(madr, bytes)) {
+            JoinVif1();
+            SyncGs();
+            gs::TheGs().ReadTransfer(bytes.data(), u32(bytes.size()));
+            KeepForLate(madr, bytes);
+        }
         m.WriteBytes(madr, bytes.data(), bytes.size());
         *Register(ch.base + kMadr) = madr + 16 * qwc;
         *Register(ch.base + kQwc) = 0;
@@ -845,9 +908,17 @@ void InstallGsReadback() {
     });
     m.OnRead(kVif1Fifo, [](u32, u64 stored) {
         if (!g_gs_busdir) return stored;
-        JoinVif1("GS readback through VIF1's FIFO");
-        SyncGs();
-        gs::TheGs().ReadTransfer(g_readback_qword, 16);
+        if (g_fifo_rest.size() >= 16) {
+            // Read already (late_readback): given without waiting for the GS.
+            for (u8& byte : g_readback_qword) {
+                byte = g_fifo_rest.front();
+                g_fifo_rest.pop_front();
+            }
+        } else {
+            JoinVif1("GS readback through VIF1's FIFO");
+            SyncGs();
+            gs::TheGs().ReadTransfer(g_readback_qword, 16);
+        }
         u64 low = 0;
         std::memcpy(&low, g_readback_qword, 8);
         return low;

@@ -22,6 +22,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -54,7 +55,12 @@ constexpr u32 kRing = 1u << 22;                 // words (16 MB)
 constexpr u32 kWakeWords = 4096;
 constexpr int kLookMs = 1;
 constexpr u32 kMaxRun = kRing / 8;              // the longest run of words one entry carries
-enum : u32 { kQword = 1, kWord = 2, kWords = 3, kPrivileged = 4, kWrap = 5, kFrame = 6 };
+enum : u32 { kQword = 1, kWord = 2, kWords = 3, kPrivileged = 4, kWrap = 5, kFrame = 6, kReadBack = 7 };
+
+// GsReadInto's reads, kept alive while their entries are in the ring (an
+// entry holds only its index here).
+std::mutex g_reads_lock;
+std::deque<std::shared_ptr<GsLateRead>> g_reads;
 
 std::atomic<u64> g_gs_busy_us{0};       // the GS thread at work, not waiting for more (--frame-times)
 
@@ -267,6 +273,20 @@ struct Feed {
                             }
                             size = 3;
                             break;
+                        case kReadBack: {
+                            // The oldest read queued: entries run in order.
+                            std::shared_ptr<GsLateRead> read;
+                            {
+                                std::lock_guard<std::mutex> hold(g_reads_lock);
+                                read = g_reads.front();
+                                g_reads.pop_front();
+                            }
+                            g.ReadTransfer(read->data.data(), u32(read->data.size()));
+                            read->rest = g.ReadRest();
+                            read->done.store(true, std::memory_order_release);
+                            size = 1;
+                            break;
+                        }
                         case kWrap:
                             size = kRing - at;
                             break;
@@ -371,6 +391,25 @@ void GsWords(int path, const u32* words, u32 count, u32 from) {
         if (from != gs::Gs::kNoSource) from += 4 * run;
     }
 }
+
+void GsReadInto(std::shared_ptr<GsLateRead> read) {
+    if (!g_feed) {
+        gs::TheGs().ReadTransfer(read->data.data(), u32(read->data.size()));
+        read->rest = gs::TheGs().ReadRest();
+        read->done.store(true, std::memory_order_release);
+        return;
+    }
+    Producing producing;
+    {
+        std::lock_guard<std::mutex> hold(g_reads_lock);
+        g_reads.push_back(std::move(read));
+    }
+    u32* e = g_feed->Reserve(1);
+    e[0] = Header(kReadBack, 0, 0);
+    g_feed->Publish(1, true);
+}
+
+bool GsThreaded() { return g_feed != nullptr; }
 
 void SetGsFrameHandler(std::function<void(u64)> handler) { g_frame_handler = std::move(handler); }
 

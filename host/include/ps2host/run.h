@@ -7,7 +7,9 @@
 #define PS2HOST_RUN_H
 
 #include <atomic>
+#include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <functional>
 #include <vector>
@@ -223,6 +225,19 @@ void GsQword(int path, u64 low, u64 high);
 void GsWord(int path, u32 word);
 void GsWords(int path, const u32* words, u32 count, u32 from = ~0u);
 void GsPrivileged(u32 address, u64 value);
+/* A read-back from GS memory (the transfer the GS registers set up), done in
+   the GS's stream at its place - after the draws before it - into `data`
+   (its size the bytes asked), and what is left of it into `rest` (what the
+   EE then reads through VIF1's FIFO), then `done` set: the EE need not wait
+   for it. The late_readback setting's (devices.cpp). */
+struct GsLateRead {
+    std::vector<std::uint8_t> data;
+    std::vector<std::uint8_t> rest;
+    std::atomic<bool> done{false};
+};
+void GsReadInto(std::shared_ptr<GsLateRead> read);
+/* Whether the GS has a thread of its own now. */
+bool GsThreaded();
 /* The end of frame N, in the GS's stream: the handler (the GPU bridge's, when
    the GPU draws: hand the frame to the GPU, show its picture) runs on the GS
    thread once the frame's packets are taken, so the EE need not wait for

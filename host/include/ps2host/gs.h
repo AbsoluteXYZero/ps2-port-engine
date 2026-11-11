@@ -185,6 +185,9 @@ public:
     /* A local-to-host transfer (TRXDIR 1): the next `bytes` of its rectangle,
        packed as the source's pixel format is, 0 past its end. */
     void ReadTransfer(u8* out, u32 bytes);
+    /* What is left of a local-to-host transfer, in quadwords as the FIFO
+       gives it (empty when none is under way). */
+    std::vector<u8> ReadRest();
     /* A transfer into local memory that Touch announced is done: its last
        pixel written (the GPU bridge patches what it holds newer then). */
     std::function<void()> on_transfer_done;
