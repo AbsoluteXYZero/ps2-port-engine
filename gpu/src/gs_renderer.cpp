@@ -1968,6 +1968,11 @@ void VulkanGsRenderer::KeepPipeline(std::uint32_t key, VkPipeline pipeline, doub
     pipelines_[key] = pipeline;
     // PS2HOST_PIPELINE_LOG=1: each pipeline made, and how long it took.
     static const bool log = std::getenv("PS2HOST_PIPELINE_LOG") != nullptr;
+    // One made while drawing that took a while is told always (the player's
+    // log): the GS thread waited on it - a first run's stall, named.
+    if (!log && ms >= 5.0)
+        std::fprintf(stderr, "[gpu] pipeline %08X made while drawing, %.1f ms (the GS thread waited)\n",
+                     unsigned(key), ms);
     if (log) {
         if (ms >= 0.0)
             std::fprintf(stderr, "[gpu] pipeline %08X made in %.2f ms (%zu)\n", unsigned(key), ms, pipelines_.size());
