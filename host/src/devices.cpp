@@ -335,10 +335,16 @@ bool LateReadBack() {
     return on && Vif1Async() && GsThreaded();
 }
 
+// Only small read-backs are answered late: a game that reads the whole
+// picture back (DoC, at a transition: 512x448 in two parts, to fade from it)
+// needs this one, not the last - answered late, DoC faded from the menu of
+// the transition before. DoC's light boxes are at most 10.5 KB.
+constexpr std::size_t kLateMaxBytes = 16 * 1024;
+
 u64 LateKey(u32 madr, std::size_t bytes) { return u64(madr) << 32 | u64(bytes); }
 
 bool AnsweredLate(u32 madr, std::vector<u8>& bytes) {
-    if (!LateReadBack()) return false;
+    if (!LateReadBack() || bytes.size() > kLateMaxBytes) return false;
     LateReads& reads = g_late_reads[LateKey(madr, bytes.size())];
     // The newest finished read becomes the answer; older ones are dropped.
     for (std::size_t i = reads.queued.size(); i-- > 0;) {
@@ -363,7 +369,7 @@ bool AnsweredLate(u32 madr, std::vector<u8>& bytes) {
 // A read waited for (the GS synced): the transfer's rest read now too, for the
 // FIFO to give, and both kept as the answer for the next of its kind.
 void KeepForLate(u32 madr, const std::vector<u8>& bytes) {
-    if (!LateReadBack()) return;
+    if (!LateReadBack() || bytes.size() > kLateMaxBytes) return;
     LateReads& reads = g_late_reads[LateKey(madr, bytes.size())];
     reads.answer = bytes;
     reads.answer_rest = gs::TheGs().ReadRest();
