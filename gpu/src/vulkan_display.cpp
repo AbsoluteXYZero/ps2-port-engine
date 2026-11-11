@@ -266,6 +266,15 @@ private:
        present's wait for a refresh (at 144 Hz the GS thread waited on its
        fences most of a loading screen, kept to 144 frames a second). */
     VkFence acquire_fences_[kInFlight] = {};
+    /* A present begun and then left (PresentLoop: no picture due by then):
+       its slot - the fence reset, the image acquired - is the next one's,
+       taken up again by BeginPresent (HoldPresent). Left as it was, the
+       fence was never signalled and the slot's next wait for it never ended
+       (a game frozen on its first picture, the window maximized at once). */
+    bool held_ = false;
+    std::uint32_t held_index_ = 0;
+    void HoldPresent(std::uint32_t index);
+    void ReleaseHeld();
     /* The overlay's copy each slot's present reads (DrawOverlay): which of
        SetOverlay's panels it holds. One copy for all would be overwritten
        while an earlier present still read it - a panel changing twice a
@@ -758,6 +767,19 @@ bool VulkanDisplay::BeginPresent(std::uint32_t* index, bool* ok) {
         *ok = false;
         return false;
     }
+    if (held_) {
+        held_ = false;
+        if (!stale_) {
+            // The slot and image a left present took: begun again.
+            *index = held_index_;
+            vkResetCommandBuffer(cmd_, 0);
+            VkCommandBufferBeginInfo again{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            again.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            vkBeginCommandBuffer(cmd_, &again);
+            return true;
+        }
+        ReleaseHeld();
+    }
     if (stale_ && !CreateSwapchain()) {
         *ok = false;
         return false;
@@ -786,6 +808,25 @@ bool VulkanDisplay::BeginPresent(std::uint32_t* index, bool* ok) {
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd_, &begin);
     return true;
+}
+
+void VulkanDisplay::HoldPresent(std::uint32_t index) {
+    vkEndCommandBuffer(cmd_);
+    held_ = true;
+    held_index_ = index;
+}
+
+// A held present whose swapchain is to be remade: its acquire's semaphore
+// waited on and its fence signalled by an empty submission, so neither is
+// left behind (the image goes with the old swapchain).
+void VulkanDisplay::ReleaseHeld() {
+    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.waitSemaphoreCount = 1;
+    submit.pWaitSemaphores = &acquired_;
+    submit.pWaitDstStageMask = &wait_stage;
+    std::lock_guard<std::mutex> hold(g_queue_lock);
+    Check(vkQueueSubmit(queue_, 1, &submit, fence_), "vkQueueSubmit (a held present let go)");
 }
 
 void VulkanDisplay::DrawOverlay(VkImage target) {
@@ -1487,7 +1528,7 @@ bool VulkanDisplay::Present(const std::uint32_t* pixels, std::uint32_t width, st
     bool ok = true;
     if (!BeginPresent(&index, &ok)) return ok;
     if (!EnsurePicture(width, height)) {
-        vkEndCommandBuffer(cmd_);
+        HoldPresent(index);
         return false;
     }
     // One staging buffer and picture for all: what an earlier present still
@@ -2052,13 +2093,13 @@ void VulkanDisplay::PresentLoop() {
         {
             std::lock_guard<std::mutex> hold(paced_lock_);
             if (stop_) {
-                if (began) vkEndCommandBuffer(cmd_);
+                if (began) HoldPresent(index);
                 return;
             }
             // The oldest waiting now (a newer one may have taken its turn
             // meanwhile): into the image already taken.
             if (ready_.empty()) {
-                if (began) vkEndCommandBuffer(cmd_);
+                if (began) HoldPresent(index);
                 continue;
             }
             slot = ready_.front();
