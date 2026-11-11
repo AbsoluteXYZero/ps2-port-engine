@@ -2552,6 +2552,11 @@ void SetPresentAtBlankEnd(bool on) { g_present_at_blank_end = on; }
 
 void GpuCaptureBegin(u64 frame, const std::string& passes_dir) {
     if (!g_bridge) return;
+    // PS2HOST_CAPTURE_PASSES=0: no picture of each pass (a frame of 1,600
+    // passes took minutes and the window stopped answering); the rest of
+    // the capture (replay.bin, the screen, local memory) as always.
+    const char* passes = std::getenv("PS2HOST_CAPTURE_PASSES");
+    if (passes && std::strcmp(passes, "0") == 0) return;
     g_bridge->dump_passes = passes_dir;
     g_bridge->dump_frame = (long long)frame;
     g_bridge->dump_last = (long long)frame + 1;     // a game drawing a picture every other blank
