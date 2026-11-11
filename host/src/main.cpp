@@ -145,7 +145,17 @@ std::vector<std::string> PlayArguments(const char* self) {
     // The flight recorder's last 60 s, written when the game closes (and into
     // each F12 capture): a bug's lead-up is there without a second run.
     const std::string flight_ring = (here / "flight_last.txt").string();
-    return {self, "--disc", disc, "--memcard", (here / "memcard").string(), "--window", "--gpu",
+    // The save profile (a launcher's): its own memory card, "memcard_<name>"
+    // beside the executable - beside "memcard" (the first profile's), so the
+    // settings (read beside the card's folder) stay the same file for all.
+    // No name, or one that is not a plain folder name: "memcard".
+    std::string card = "memcard";
+    const std::string profile = ps2host::Setting("save_profile");
+    const bool plain = !profile.empty() && profile.size() <= 32 &&
+                       profile.find_first_of("\\/:*?\"<>|.") == std::string::npos;
+    if (plain) card += "_" + profile;
+    std::fprintf(stderr, "[port] save profile %s (%s)\n", plain ? profile.c_str() : "Default", card.c_str());
+    return {self, "--disc", disc, "--memcard", (here / card).string(), "--window", "--gpu",
             "--audio", "--timeout", "315360000",     // ten years
             "--vu-record-missing", vu_missing, "--flight-ring", flight_ring,
             "--hang-dump", (here / "hang.dmp").string()};
