@@ -204,6 +204,9 @@ bool g_trace = false;
 // PS2HOST_TRACE_FRAMES=FROM-TO[,FROM-TO...]: every call (--trace) only in those
 // frames, each line with its frame - what a game does differently from one
 // frame to another without tracing a whole run.
+// Whether it is set, known once: Dispatch asks on every call, and TraceWindow's
+// own check (its statics' guard, not inlined) took 3% of the EE's time.
+const bool g_trace_frames = std::getenv("PS2HOST_TRACE_FRAMES") != nullptr;
 bool TraceWindow(u64* frame) {
     static std::vector<std::pair<u64, u64>> windows;
     static const bool on = [] {
@@ -458,7 +461,7 @@ void Dispatch(lifted::Context& c, u32 address) {
         ++*line.count;
         if (g_trace) std::fprintf(stderr, "[call] %s\n", Describe(address).c_str());
         u64 traced_frame = 0;
-        if (!g_trace && TraceWindow(&traced_frame))
+        if (!g_trace && g_trace_frames && TraceWindow(&traced_frame))
             std::fprintf(stderr, "[call] %llu %s\n", (unsigned long long)traced_frame, Describe(address).c_str());
         Frame frame(address);
         try {

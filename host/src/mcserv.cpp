@@ -193,7 +193,14 @@ std::vector<u8> Server(u32 procedure, const std::vector<u8>& data) {
         case 0x01: {
             const u32 port = At(data, 4), slot = At(data, 8), info = At(data, 0x1C);
             const bool present = Present(port, slot);
-            if (present) fs::create_directories(fs::u8path(mc2::CardDirectory()), error);
+            // The card's folder made once (again only if it changes): games ask
+            // for the card's info every frame, and a file system call each
+            // time took 4% of the EE's time (DoC's gameplay).
+            static std::string made;
+            if (present && mc2::CardDirectory() != made) {
+                fs::create_directories(fs::u8path(mc2::CardDirectory()), error);
+                if (!error) made = mc2::CardDirectory();
+            }
             if (info) {
                 m.Write(info + 0, present ? 2 : 0, 4);                     // a PS2 card
                 m.Write(info + 4, present ? kCardKb - std::min(kCardKb, UsedKb()) : 0, 4);
