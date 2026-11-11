@@ -81,6 +81,7 @@ struct Device {
     Ring ring;
     Stats stats;
     unsigned target_frames = kRate * 60 / 1000;
+    double slow_reach = kMaxStretch;    // how much slower than the device it may play (Render)
     bool mute = false;
     bool log = false;
     std::atomic<bool> open{false}, stop{false};
@@ -177,7 +178,12 @@ void Device::Render(float* out, unsigned frames) {
     // Faster when fuller than the target, slower when emptier: the step, in
     // ring frames per device frame.
     const double error = (smoothed_fill - double(target_frames)) / double(target_frames);
-    const double step = 1.0 + std::clamp(error * kMaxStretch * 2.0, -kMaxStretch, kMaxStretch);
+    // Emptier than the target: slower by up to slow_reach (PS2HOST_AUDIO_STRETCH;
+    // 0.5% unless set) - a game slower than the clock for a while (virtual
+    // time paced, its heaviest frames late) plays a little low rather than
+    // in pieces, the ring run dry and refilled again and again.
+    const double reach = error < 0.0 ? slow_reach : kMaxStretch;
+    const double step = 1.0 + std::clamp(error * reach * 2.0, -reach, kMaxStretch);
     if (log) {
         AtomicMin(stats.stretch_min, step);
         AtomicMax(stats.stretch_max, step);
@@ -397,6 +403,8 @@ bool OpenAudio() {
     d.log = std::getenv("PS2HOST_AUDIO_LOG") != nullptr;
     if (const char* ms = std::getenv("PS2HOST_AUDIO_LATENCY_MS"))
         d.target_frames = unsigned(kRate * std::clamp(std::atoi(ms), 20, 250) / 1000);
+    if (const char* reach = std::getenv("PS2HOST_AUDIO_STRETCH"))
+        d.slow_reach = std::clamp(std::atof(reach), kMaxStretch, 0.25);
     const bool wave_only = std::getenv("PS2HOST_AUDIO_WAVEOUT") != nullptr;
     d.thread = std::thread([&d, wave_only] {
         timeline::NameThread("audio");

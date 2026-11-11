@@ -191,6 +191,11 @@ std::vector<std::string> PlayArguments(const char* self) {
         // gameplay then runs at 51-57 pictures a second (2x or 4x).
         arguments.insert(arguments.end(), {"--virtual-time", "--paced", "--gs-inline", "--record-input",
                                            (session / "input.txt").string()});
+        // The sound, paced: it comes in uneven batches, and slower than the
+        // clock in the heaviest stretches - a deeper ring, and play a little
+        // low rather than in pieces (DoC: 11 dropouts in 47 s -> 2).
+        if (!std::getenv("PS2HOST_AUDIO_LATENCY_MS")) _putenv_s("PS2HOST_AUDIO_LATENCY_MS", "150");
+        if (!std::getenv("PS2HOST_AUDIO_STRETCH")) _putenv_s("PS2HOST_AUDIO_STRETCH", "0.15");
         std::fprintf(stderr, "[port] recording this session (record_play): %s\n", session.string().c_str());
     }
     return arguments;
