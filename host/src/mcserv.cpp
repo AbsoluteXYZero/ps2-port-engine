@@ -354,9 +354,13 @@ std::vector<u8> Logged(u32 procedure, const std::vector<u8>& data) {
     if (std::getenv("PS2HOST_MC_LOG")) {
         s32 result = 0;
         if (answer.size() >= 4) std::memcpy(&result, answer.data(), 4);
-        std::fprintf(stderr, "[mc] procedure 0x%X: %08X %08X %08X %08X \"%s\" -> %d\n", unsigned(procedure),
+        // A read's or a write's EE buffer too (0x18): where a file's bytes go.
+        const bool moves = procedure == 0x05 || procedure == 0x06;
+        char where[32] = "";
+        if (moves) std::snprintf(where, sizeof where, " buffer %08X", unsigned(At(data, 0x18)));
+        std::fprintf(stderr, "[mc] procedure 0x%X: %08X %08X %08X %08X \"%s\"%s -> %d\n", unsigned(procedure),
                      unsigned(At(data, 0)), unsigned(At(data, 4)), unsigned(At(data, 8)), unsigned(At(data, 0xC)),
-                     PathAt(data, 0x14).c_str(), int(result));
+                     moves ? "" : PathAt(data, 0x14).c_str(), where, int(result));
     }
     return answer;
 }
