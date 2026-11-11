@@ -163,6 +163,17 @@ Scheduler& S() {
     return scheduler;
 }
 
+}  // namespace
+
+// CurrentCalls's (run.h): the call stack of what runs now.
+std::vector<u32>* g_current_calls = &S().interrupt_calls;
+
+namespace {
+
+void RefreshCurrentCalls(Scheduler& s) {
+    g_current_calls = (s.in_interrupt || !s.current) ? &s.interrupt_calls : &s.current->calls;
+}
+
 void MakeReady(Thread& t) {
     t.state = State::Ready;
     t.queued = ++S().counter;
@@ -230,9 +241,11 @@ bool RunHandlers(const std::map<u32, Handler>& handlers, u32 cause) {
         c.budget = StopRequested() ? -1 : s.loop_budget;     // a handler stops too
         const bool nested = s.in_interrupt;
         s.in_interrupt = true;
+        RefreshCurrentCalls(s);
         s.interrupt_eie = true;
         Dispatch(c, h.function);
         s.in_interrupt = nested;
+        RefreshCurrentCalls(s);
         ran = true;
     }
     return ran;
@@ -269,9 +282,11 @@ bool DeliverAlarms() {
         c.budget = StopRequested() ? -1 : s.loop_budget;
         const bool nested = s.in_interrupt;
         s.in_interrupt = true;
+        RefreshCurrentCalls(s);
         s.interrupt_eie = true;
         Dispatch(c, alarm.callback);
         s.in_interrupt = nested;
+        RefreshCurrentCalls(s);
         ran = true;
     }
     return ran;
@@ -825,11 +840,6 @@ int GuestCallsNow(u32* out, int max) {
 
 lifted::Context* RunningContext() { return S().running.load(); }
 
-std::vector<u32>& CurrentCalls() {
-    Scheduler& s = S();
-    if (s.in_interrupt || !s.current) return s.interrupt_calls;
-    return s.current->calls;
-}
 
 namespace {
 
@@ -1051,6 +1061,7 @@ void RunThreads(const lifted::Context& initial, u32 entry, s64 loop_budget) {
         }
         idle = 0;
         s.current = next;
+        RefreshCurrentCalls(s);
         ++next->runs;
         next->state = State::Running;
         s.running = &next->context;
@@ -1058,6 +1069,7 @@ void RunThreads(const lifted::Context& initial, u32 entry, s64 loop_budget) {
         SwitchToFiber(next->fiber);
         s.running = nullptr;
         s.current = nullptr;
+        RefreshCurrentCalls(s);
         if (TakeVblank(s)) DeliverFrame();
         if (s.timer_due.exchange(false)) {
             DeliverTimers();

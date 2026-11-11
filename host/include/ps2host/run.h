@@ -72,8 +72,12 @@ bool NotingAll();
 /* Threads (threads.cpp): run the program's first thread from `entry` under the
    kernel's scheduler; returns only by throwing why the run ended. */
 void RunThreads(const lifted::Context& initial, u32 entry, s64 loop_budget);
-/* The running thread's guest call stack (or the interrupt handlers'). */
-std::vector<u32>& CurrentCalls();
+/* The running thread's guest call stack (or the interrupt handlers'). Kept as
+   a pointer by the scheduler where it changes (a thread switched to, an
+   interrupt entered or left): Dispatch asks on every call, and a call out to
+   the scheduler each time was 4.5% of the EE's time (DoC's gameplay). */
+extern std::vector<u32>* g_current_calls;
+inline std::vector<u32>& CurrentCalls() { return *g_current_calls; }
 /* The sampler's (profile.cpp): the guest call stack now, innermost first, up
    to max entries, read while the EE's host thread is suspended. */
 int GuestCallsNow(u32* out, int max);
