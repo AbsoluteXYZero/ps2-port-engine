@@ -12,6 +12,7 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <memory>
@@ -583,13 +584,33 @@ void DrawOverlay(const std::vector<std::string>& lines) {
 #endif
 }
 
+std::atomic<u64> g_game_pictures{0};    // CountGamePicture's
+
+// The pictures the game itself finished a second (CountGamePicture), over
+// the time since the last call; -1 when the game reports none.
+double GamePicturesPerSecond() {
+    static u64 counted = 0;
+    static auto since = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const u64 total = g_game_pictures.load(std::memory_order_relaxed);
+    const double seconds = std::chrono::duration<double>(now - since).count();
+    if (total == 0 || seconds <= 0.0) return -1.0;
+    const double rate = double(total - counted) / seconds;
+    counted = total;
+    since = now;
+    return rate;
+}
+
 // The FPS counter (F1, setting "fps_counter", off unless turned on): the
-// pictures shown a second, a line under whatever else the overlay says.
+// pictures the game finished a second when it reports them (a port's
+// CountGamePicture) - the window presents every refresh, a picture again or
+// not - else the pictures shown; a line under whatever else the overlay says.
 void RefreshOverlay() {
     std::vector<std::string> lines = g_overlay_lines;
 #ifdef PS2HOST_VULKAN
     if (g_display && SettingOn("fps_counter", false)) {
-        const double fps = g_display->PresentsPerSecond();
+        const double game = GamePicturesPerSecond();
+        const double fps = game >= 0.0 ? game : g_display->PresentsPerSecond();
         char text[32];
         if (fps > 0) std::snprintf(text, sizeof text, "FPS %.1f", fps);
         else std::snprintf(text, sizeof text, "FPS --");
@@ -608,6 +629,8 @@ void SetWindowOverlay(const std::vector<std::string>& lines) {
     g_overlay_lines = lines;
     RefreshOverlay();
 }
+
+void CountGamePicture() { g_game_pictures.fetch_add(1, std::memory_order_relaxed); }
 
 void SetWindowStatus(const std::string& status) {
 #ifdef PS2HOST_VULKAN

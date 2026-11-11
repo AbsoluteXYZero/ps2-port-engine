@@ -382,6 +382,9 @@ u32 SupersamplingFactor();
 /* A line after the window's title (a game's tool says what it is doing);
    empty for the title alone. */
 void SetWindowStatus(const std::string& status);
+/* A port's: the game finished a picture (its own frame, not the screen's
+   refresh) - the FPS counter (F1) then shows these a second. */
+void CountGamePicture();
 /* A panel of text over the picture (a game's tool, its menu): the lines,
    the first a heading, one starting with '>' picked out; none when empty. */
 void SetWindowOverlay(const std::vector<std::string>& lines);
