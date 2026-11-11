@@ -440,6 +440,12 @@ void Gs::ReadTransfer(u8* out, u32 bytes) {
     const u32 w = Bits(trxreg_, 0, 12), h = Bits(trxreg_, 32, 12);
     std::memset(out, 0, bytes);
     if (!w || !h || trxdir_ != 1) return;
+    // PS2HOST_READBACK_LOG=1: each read-back from GS memory as it starts -
+    // what a game takes back to the EE, how large, how often.
+    static const bool log_readback = std::getenv("PS2HOST_READBACK_LOG") != nullptr;
+    if (log_readback && trx_x_ == 0 && trx_y_ == 0)
+        std::fprintf(stderr, "[readback] frame %llu sbp %X sbw %u psm %u x %u y %u w %u h %u (%u bytes asked)\n",
+                     (unsigned long long)EeFrames(), sbp, sbw, psm, sx, sy, w, h, bytes);
     u32 at = 0;
     bool high_nibble = false;
     while (at < bytes && trx_y_ < h) {
