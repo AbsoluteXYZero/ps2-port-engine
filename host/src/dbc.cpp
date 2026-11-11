@@ -751,6 +751,8 @@ bool RecordInput(const std::string& path) {
     return g_record != nullptr;
 }
 
+bool InputRecording() { return g_record != nullptr; }
+
 void RecordMouse(bool ok, const HostMouseState& s) {
     if (!g_mouse_record) return;
     const u64 key = MouseKey();

@@ -196,6 +196,8 @@ bool OpenWindow(const wchar_t* title, int width, int height) {
     std::string narrow;
     for (const wchar_t* p = title; *p; ++p) narrow += char(*p < 128 ? *p : '?');
     if (!GameTitle().empty()) narrow = GameTitle();
+    // A recorded session (--record-input, the record_play setting) says so.
+    if (InputRecording()) narrow = "[REC] " + narrow;
     g_title = narrow;
     std::string error;
     g_display = ps2gpu::CreateVulkanDisplay(narrow.c_str(), width, height, &error);

@@ -573,6 +573,8 @@ bool ScriptedMouse(HostMouseState* state);
 /* --record-input / --replay-input's mouse (dbc.cpp): each TakeHostMouse's
    answer recorded, or given back as recorded (true: replaying). */
 void RecordMouse(bool ok, const HostMouseState& state);
+/* Whether this run's input is being recorded (--record-input). */
+bool InputRecording();
 bool ReplayedMouse(HostMouseState* state, bool* ok);
 /* Real time: vertical blanks that came while the last was still undelivered (threads.cpp). */
 u64 LostVblanks();

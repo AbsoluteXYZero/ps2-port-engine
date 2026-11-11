@@ -167,7 +167,7 @@ std::vector<std::string> PlayArguments(const char* self) {
     // its start, into recordings/<date-time>/: any bug met is replayed
     // exactly, after the fact (--virtual-time --replay-input, from those
     // copies). The newest 10 are kept.
-    if (ps2host::SettingOn("record_play", false)) {
+    if (ps2host::SettingOn("record_play", true)) {
         namespace fs = std::filesystem;
         std::error_code error;
         const fs::path recordings = here / "recordings";

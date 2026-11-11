@@ -2586,6 +2586,19 @@ void GpuShadowFrame(u64 frame, const std::string& dump_dir) {
     if (s.primary) {
         if (s.Dumping() && std::get<0>(s.last_target) != ~0u) DumpPass(s, s.last_target);
         s.frame = frame + 1;
+        // PS2HOST_SCALE_AT=<frame>:<scale> (a test): the internal resolution
+        // changed at that frame, as a window maximized mid-game changes it.
+        static const char* scale_at = std::getenv("PS2HOST_SCALE_AT");
+        if (scale_at) {
+            static const u64 at = std::strtoull(scale_at, nullptr, 10);
+            static const char* colon = std::strchr(scale_at, ':');
+            static const u32 to = colon ? u32(std::atoi(colon + 1)) : 0;
+            if (frame == at && to && to != s.renderer->Scale()) {
+                // The setting too, for this run: it is applied each frame.
+                RunSetting("resolution", std::to_string(to) + "x");
+                Rescale(s, to);
+            }
+        }
         // The frame's drawing to the GPU now, to run while the next is made,
         // rather than when something next waits on the GPU.
         {
