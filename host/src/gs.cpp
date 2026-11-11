@@ -581,13 +581,19 @@ void Gs::SetPrivileged(u32 address, u64 value) {
     // PS2HOST_CAPTURE_ON_DISPFB=<fbp hex>: a capture (as F12) the first time
     // the display switches to that page - a transition's frames, wherever
     // real time puts them.
-    // (<fbp hex>@<frame>: not before that frame.)
+    // (<fbp hex>@<frame>: not before that frame. ...:<1 or 2>: that circuit's
+    // DISPFB only - a game showing a page on one circuit long before the
+    // other.)
     static const char* const capture_text = std::getenv("PS2HOST_CAPTURE_ON_DISPFB");
     static const long long capture_fbp = capture_text ? std::strtoll(capture_text, nullptr, 16) : -1;
     static const unsigned long long capture_after =
         capture_text && std::strchr(capture_text, '@') ? std::strtoull(std::strchr(capture_text, '@') + 1, nullptr, 10) : 0;
+    static const int capture_circuit =
+        capture_text && std::strchr(capture_text, ':') ? std::atoi(std::strchr(capture_text, ':') + 1) : 0;
     static bool capture_done = false;
-    if (capture_fbp >= 0 && !capture_done && ((address & 0xFFFF) == 0x0070 || (address & 0xFFFF) == 0x0090) &&
+    const bool dispfb1 = (address & 0xFFFF) == 0x0070, dispfb2 = (address & 0xFFFF) == 0x0090;
+    const bool circuit_watched = (capture_circuit != 2 && dispfb1) || (capture_circuit != 1 && dispfb2);
+    if (capture_fbp >= 0 && !capture_done && circuit_watched &&
         Bits(value, 0, 9) == u64(capture_fbp) && EeFrames() >= capture_after) {
         capture_done = true;
         RequestCapture();

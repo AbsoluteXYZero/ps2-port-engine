@@ -178,6 +178,7 @@ int GsReplay(const std::string& file, const std::string& out) {
         if (std::getenv("PS2HOST_REPLAY_SAMPLE"))
             std::printf("%s", SampleReport(std::getenv("PS2HOST_SAMPLE_TOP") ? std::atoi(std::getenv("PS2HOST_SAMPLE_TOP")) : 30).c_str());
     }
+    if (gpu) DumpTargets();                                    // PS2HOST_TARGET_DUMP: the GPU's images, as drawn
     if (gpu && g.on_memory) g.on_memory(0, 16384, false);     // what the GPU drew, into local memory first
     if (std::FILE* m = std::fopen((out + "/gsmem.bin").c_str(), "wb")) {      // local memory at the end
         std::fwrite(g.memory.data(), 1, kMemory, m);

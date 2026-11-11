@@ -191,6 +191,9 @@ void GpuShadowFrame(u64 frame, const std::string& dump_dir);
    the GPU draws (--gpu), so there is something to capture. */
 void GpuCaptureBegin(u64 frame, const std::string& passes_dir);
 std::string GpuCaptureScreen(const std::string& dir);
+/* PS2HOST_TARGET_DUMP's targets now (gpu_bridge.cpp: at each picture, and at
+   a GS replay's end). */
+void DumpTargets();
 bool GpuPrimary();
 /* The GPU renderer's internal resolution, now (a GS replay's; a run takes
    the "resolution" setting between frames). */

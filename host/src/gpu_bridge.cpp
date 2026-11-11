@@ -1377,7 +1377,45 @@ struct WordPixels {
    drawn since. */
 u64 g_draws = 0;
 
+/* PS2HOST_DRAW_LOG=<fbp hex>@<first>-<last>: each draw into that page in
+   those frames - its rectangle (pixels), sprite or not, its texture (a
+   target's page or a texture's size), the UV range (s, t as the vertices
+   have them), bilinear, the clamp - an edge drawn wrong at a scale. */
+void LogDraw(const ps2gpu::GsDrawState& state, const ps2gpu::GsVertex* v, std::size_t n) {
+    static const char* const text = std::getenv("PS2HOST_DRAW_LOG");
+    if (!text) return;
+    static const long long watched = std::strtoll(text, nullptr, 16);
+    static unsigned long long first = 0, last = ~0ull;
+    static const bool parsed = [] {
+        if (const char* at = std::strchr(text, '@')) {
+            char* rest = nullptr;
+            first = std::strtoull(at + 1, &rest, 10);
+            if (rest && *rest == '-') last = std::strtoull(rest + 1, nullptr, 10);
+        }
+        return true;
+    }();
+    (void)parsed;
+    const unsigned long long frame = EeFrames();
+    if (u32(watched) != state.fbp || frame < first || frame > last || n == 0) return;
+    float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y, s0 = v[0].s, s1 = v[0].s, t0 = v[0].t, t1 = v[0].t;
+    for (std::size_t i = 1; i < n; ++i) {
+        x0 = std::min(x0, v[i].x); x1 = std::max(x1, v[i].x);
+        y0 = std::min(y0, v[i].y); y1 = std::max(y1, v[i].y);
+        s0 = std::min(s0, v[i].s); s1 = std::max(s1, v[i].s);
+        t0 = std::min(t0, v[i].t); t1 = std::max(t1, v[i].t);
+    }
+    std::fprintf(stderr,
+                 "[draw-log] %llu fbp %X psm %02X fbmsk %08X %s %zu verts x %.2f-%.2f y %.2f-%.2f | tex %s%s tex_fbp %X "
+                 "tw %u th %u s %.4f-%.4f t %.4f-%.4f bilinear %d wms %u wmt %u clamp u %u-%u v %u-%u\n",
+                 frame, unsigned(state.fbp), unsigned(state.psm), unsigned(state.fbmsk),
+                 state.sprite_prim ? "sprite" : "tri", n, x0, x1, y0, y1, state.textured ? "on" : "off",
+                 state.texture_target ? " (a target)" : "", unsigned(state.tex_fbp), unsigned(state.tw),
+                 unsigned(state.th), s0, s1, t0, t1, int(state.bilinear), unsigned(state.wms), unsigned(state.wmt),
+                 unsigned(state.minu), unsigned(state.maxu), unsigned(state.minv), unsigned(state.maxv));
+}
+
 void DrawOn(Bridge& s, const ps2gpu::GsDrawState& state, const ps2gpu::GsVertex* v, std::size_t n) {
+    LogDraw(state, v, n);
     ++g_draws;
     s.renderer->DrawTriangles(state, v, n);
 }
@@ -2232,7 +2270,60 @@ bool PresentFromInside(ps2gpu::Display& display, u32 fbp, u32 fbw, u32 psm, u64 
     return false;
 }
 
+/* PS2HOST_TARGET_DUMP=<dir>@<first>-<last>: at each picture of those
+   frames, every colour target the GPU holds, at the internal resolution, as
+   <dir>/t_<frame>_<fbp>_<fbw>_<psm>_<stale>.raw (width, height, then BGRA
+   pixels) - which step of a chain of targets puts a glitch in. A wait for
+   the GPU a target: a diagnostic only. */
+void DumpTargets() {
+    static const char* const text = std::getenv("PS2HOST_TARGET_DUMP");
+    if (!text || !g_bridge) return;
+    static std::string dir;
+    static unsigned long long first = 0, last = 0;
+    static std::set<u32> pages;
+    static const bool parsed = [] {
+        const std::string value = text;
+        const std::size_t at = value.rfind('@');
+        if (at == std::string::npos) return false;
+        dir = value.substr(0, at);
+        if (std::sscanf(value.c_str() + at + 1, "%llu-%llu", &first, &last) != 2) return false;
+        // ...:<fbp>,<fbp>,...: those pages' targets only.
+        const std::size_t colon = value.find(':', at);
+        if (colon != std::string::npos) {
+            const char* p = value.c_str() + colon + 1;
+            while (*p) {
+                char* end = nullptr;
+                const unsigned long page = std::strtoul(p, &end, 16);
+                if (end == p) break;
+                pages.insert(u32(page));
+                p = *end == ',' ? end + 1 : end;
+            }
+        }
+        std::filesystem::create_directories(dir);
+        return true;
+    }();
+    const unsigned long long frame = EeFrames();
+    if (!parsed || frame < first || frame > last) return;
+    for (const auto& [key, o] : g_bridge->owned) {
+        if (o.depth) continue;
+        if (!pages.empty() && !pages.count(o.fbp)) continue;
+        std::vector<u32> pixels;
+        u32 w = 0, h = 0;
+        if (!g_bridge->renderer->ReadTargetFull(o.fbp, o.fbw, o.psm, &pixels, &w, &h) || pixels.empty()) continue;
+        char name[96];
+        std::snprintf(name, sizeof name, "/t_%llu_%X_%u_%02X_%d.raw", frame, unsigned(o.fbp), unsigned(o.fbw),
+                      unsigned(o.psm), o.stale ? 1 : 0);
+        FILE* file = std::fopen((dir + name).c_str(), "wb");
+        if (!file) continue;
+        std::fwrite(&w, 4, 1, file);
+        std::fwrite(&h, 4, 1, file);
+        std::fwrite(pixels.data(), 4, pixels.size(), file);
+        std::fclose(file);
+    }
+}
+
 void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
+    DumpTargets();
     NotePictureShown();
     display.SetFrameTag(EeFrames());                        // (the picture ring's frame for each)
     u32 fbp = 0, fbw = 0, psm = 0;
