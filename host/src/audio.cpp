@@ -427,8 +427,30 @@ bool AudioActive() {
     return d.open || d.wav;
 }
 
+namespace {
+std::atomic<bool> g_silenced{false};
+}  // namespace
+
+void SetAudioSilenced(bool on) { g_silenced.store(on, std::memory_order_relaxed); }
+
 void AudioFrames(const short* frames, unsigned count) {
     Device& d = D();
+    // SetAudioSilenced: the output faded to silence and back, 20 ms each way
+    // (no click), the device and the WAV alike.
+    static thread_local std::vector<short> quiet;
+    static float gain = 1.0f;
+    const float target = g_silenced.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
+    if (gain != target || target == 0.0f) {
+        constexpr float kStep = 1.0f / 960.0f;      // 20 ms at 48 kHz
+        quiet.assign(frames, frames + 2 * std::size_t(count));
+        for (unsigned i = 0; i < count; ++i) {
+            if (gain < target) gain = std::min(target, gain + kStep);
+            if (gain > target) gain = std::max(target, gain - kStep);
+            quiet[2 * i] = short(float(quiet[2 * i]) * gain);
+            quiet[2 * i + 1] = short(float(quiet[2 * i + 1]) * gain);
+        }
+        frames = quiet.data();
+    }
     // PS2HOST_MUSIC_TEST=file.mp3: that MP3 played over the game from its
     // first sound (music.h's check).
     static const bool music_test = [] {

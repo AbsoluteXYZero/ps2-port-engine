@@ -637,6 +637,9 @@ void CloseAudio();
 /* ...and/or recorded to a WAV file (--audio-wav). */
 bool OpenWavDump(const std::string& path);
 void AudioFrames(const short* frames, unsigned count);
+/* The sound's output silenced (faded out) until set back (faded in): a
+   port's hook for a moment it cuts short, whose sound would still play. */
+void SetAudioSilenced(bool on);
 /* Whether the SPU2's output goes anywhere (a device or --audio-wav). */
 bool AudioActive();
 
