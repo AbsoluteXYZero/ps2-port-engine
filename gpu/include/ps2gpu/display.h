@@ -98,6 +98,10 @@ public:
        the shown size rather than scaled. */
     enum class AntiAliasing { kOff, kFxaa, kDownsample, kSmaa };
     virtual void SetAntiAliasing(AntiAliasing mode) { (void)mode; }
+    /* A CRT filter over the picture as it is shown (after the anti-aliasing):
+       none, the tube's scanlines, or scanlines and an aperture grille. */
+    enum class CrtFilter { kOff, kScanlines, kGrille };
+    virtual void SetCrtFilter(CrtFilter mode) { (void)mode; }
     /* The window's shape in the screen's pixels, width over height (0 when
        not known). */
     virtual float WindowAspect() const { return 0.0f; }

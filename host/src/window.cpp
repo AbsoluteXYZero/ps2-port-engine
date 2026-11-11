@@ -225,6 +225,14 @@ bool OpenWindow(const wchar_t* title, int width, int height) {
         if (SettingOn("vsync")) g_display->SetVsync(true);
         g_display->SetAspect(SettingAspect());
         g_display->SetAntiAliasing(DisplayAntiAliasing(Setting("antialiasing", "off")));
+        // The "crt_filter" setting: "scanlines", "grille" (scanlines and an
+        // aperture grille), anything else off.
+        const std::string crt = Setting("crt_filter", "off");
+        using Crt = ps2gpu::Display::CrtFilter;
+        Crt crt_mode = Crt::kOff;
+        if (crt == "scanlines") crt_mode = Crt::kScanlines;
+        if (crt == "grille") crt_mode = Crt::kGrille;
+        g_display->SetCrtFilter(crt_mode);
         return true;
     }
     Note("window", "window: no Vulkan display (" + error + "); drawing with GDI");
