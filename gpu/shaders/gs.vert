@@ -1,7 +1,12 @@
 #version 450
 // A GS vertex: position in pixels, colour 0-255 (normalised by the attribute
 // format), texture coordinate S, T, Q. The GS samples a pixel at its whole
-// coordinates and Vulkan at its centre, so positions move half a pixel.
+// coordinates and Vulkan at its centre, so positions move half a pixel: half
+// of one of the target's own pixels - at the internal resolution half a GS
+// pixel over the scale. (Half a GS pixel there moved every drawing a whole
+// pixel of the target's right and down at 2x: a sprite from x 0 left the
+// target's first column and row as they were - Dirge of Cerberus's title,
+// copied into a target holding textures, showed them along its edges.)
 
 layout(location = 0) in vec2 position;
 layout(location = 1) in vec4 colour;
@@ -14,6 +19,7 @@ layout(location = 5) in vec4 range;
 
 layout(push_constant) uniform Target {
     vec2 size;          // the target, in pixels
+    float half_pixel;   // half of one of its image's pixels, in GS pixels: 0.5 / scale
 } target;
 
 layout(location = 0) out vec4 shade;
@@ -24,7 +30,7 @@ layout(location = 2) noperspective out float fog_out;
 layout(location = 3) flat out vec4 range_out;
 
 void main() {
-    vec2 ndc = (position + 0.5) / target.size * 2.0 - 1.0;
+    vec2 ndc = (position + target.half_pixel) / target.size * 2.0 - 1.0;
     gl_Position = vec4(ndc, float(z) / 4294967296.0, 1.0);
     shade = colour;
     coordinate = stq;

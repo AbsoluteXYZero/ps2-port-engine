@@ -692,7 +692,7 @@ private:
         int depth_test = -1, stencil_test = -1, compare = -1, depth_write = -1;
         VkViewport viewport{};
         VkRect2D scissor{};
-        float size[2] = {-1, -1};
+        float size[3] = {-1, -1, -1};
         VkBuffer vertices = VK_NULL_HANDLE;
     } drawn_;
     // The CLUT for the draws (gs.frag's set 1): a target read as PSMT8H.
@@ -1027,7 +1027,7 @@ bool VulkanGsRenderer::Init(std::string* error) {
         sci.maxLod = 0.0f;
         vkCreateSampler(g_.device, &sci, nullptr, &samplers_[i]);
     }
-    VkPushConstantRange push[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 8},
+    VkPushConstantRange push[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 12},
                                    {VK_SHADER_STAGE_FRAGMENT_BIT, kFragmentOffset, sizeof(FragmentParams)}};
     VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     // Set 2: the target's copy that blending in the shader reads (a texture's
@@ -3118,11 +3118,14 @@ void VulkanGsRenderer::Flush() {
                 d.scissor = sc;
                 vkCmdSetScissor(cmd, 0, 1, &sc);
             }
-            const float size[2] = {float(t->width), float(t->height)};
-            if (size[0] != d.size[0] || size[1] != d.size[1]) {
+            // gs.vert's target: its size in GS pixels, and half a pixel of its image.
+            const float half = 0.5f / float(std::max(1u, t->scale));
+            const float size[3] = {float(t->width), float(t->height), half};
+            if (size[0] != d.size[0] || size[1] != d.size[1] || size[2] != d.size[2]) {
                 d.size[0] = size[0];
                 d.size[1] = size[1];
-                vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, 8, size);
+                d.size[2] = size[2];
+                vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, 12, size);
             }
             // The ring's chunk bound once, at its start; the batch by its first vertex.
             if (d.vertices != vertex_buffer) {
