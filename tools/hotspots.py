@@ -27,16 +27,22 @@ import shutil
 import subprocess
 import sys
 
-LLVM_BIN = r"C:\Program Files\LLVM\bin"
+# LLVM's own install, then the copy Visual Studio's C++ tools bring (clang-cl's).
+LLVM_BINS = [
+    r"C:\Program Files\LLVM\bin",
+    r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin",
+    r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin",
+]
 
 
 def tool(name: str) -> str:
     found = shutil.which(name)
     if found:
         return found
-    path = os.path.join(LLVM_BIN, name + (".exe" if os.name == "nt" else ""))
-    if os.path.exists(path):
-        return path
+    for folder in LLVM_BINS:
+        path = os.path.join(folder, name + (".exe" if os.name == "nt" else ""))
+        if os.path.exists(path):
+            return path
     sys.exit("hotspots: %s not found (LLVM's tools)" % name)
 
 

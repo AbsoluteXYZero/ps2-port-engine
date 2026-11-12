@@ -57,9 +57,15 @@ extern u8* scratchpad_base;
 #define PS2RT_NOINLINE __attribute__((noinline))
 #endif
 
+/* RamPointerElsewhere's calls by the address's top four bits (the host's
+   "slow paths" report): kseg0/kseg1 (8-B) and the uncached mirrors (2, 3)
+   are main RAM reached the long way. */
+extern u64 ram_elsewhere_counts[16];
+
 /* Every address but main RAM's own: the kernel segments' and uncached
    mirrors, the scratchpad, an access running off the end. */
 PS2RT_NOINLINE inline u8* RamPointerElsewhere(u32 address, u32 size) {
+    ++ram_elsewhere_counts[address >> 28];
     if (address - 0x80000000u < 0x40000000u) address &= 0x1FFFFFFFu;
     const u32 window = address >> 28;
     if (window == 7) {

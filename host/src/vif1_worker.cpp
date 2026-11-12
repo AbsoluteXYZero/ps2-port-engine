@@ -57,6 +57,10 @@ struct Worker {
     std::condition_variable wake, drained;
     std::deque<std::function<void()>> queue;
     bool stop = false;
+    // Waiting on `wake` (under `mutex`): only then does Vif1Run wake it - a
+    // wake on every command, the worker awake or not, was a kernel call each
+    // (5.5% of the EE's time in DoC's cutscenes).
+    bool sleeping = false;
     std::atomic<std::size_t> pending{0};    // queued or running
     std::atomic<int> frames{0};             // frame ends queued or running (Vif1RunFrame)
     std::exception_ptr failed;
@@ -70,7 +74,11 @@ struct Worker {
             std::function<void()> command;
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                wake.wait(lock, [&] { return stop || !queue.empty(); });
+                while (!stop && queue.empty()) {
+                    sleeping = true;
+                    wake.wait(lock);
+                    sleeping = false;
+                }
                 if (queue.empty()) return;          // stopping, all run
                 command = std::move(queue.front());
                 queue.pop_front();
@@ -174,8 +182,9 @@ void Vif1Run(std::function<void()> command) {
     }
     ++w.pending;
     w.queue.push_back(std::move(command));
+    const bool asleep = w.sleeping;
     lock.unlock();
-    w.wake.notify_one();
+    if (asleep) w.wake.notify_one();
 }
 
 void Vif1RunFrame(std::function<void()> command) {

@@ -7,6 +7,7 @@
 #include "ps2rt/lifted.h"
 #include "ps2rt/vu_math.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -212,7 +213,114 @@ struct MacroRounding {
     ~MacroRounding() { if (!kMacroNearest) _mm_setcsr(saved); }
 };
 
+/* Each kind's calls (Cop2Kind): the report's "slow paths" lists them, so
+   an instruction a lifted function runs often through here shows itself. */
+static std::atomic<u64> g_cop2_slow[256];
+
+u32 Cop2Kind(u32 word) {
+    const u32 funct = word & 0x3F;
+    if (funct < 0x3C) return funct;
+    return 0x80u | (word & 3) | ((word >> 4) & 0x7C);
+}
+
+u64 Cop2SlowCount(u32 kind) { return g_cop2_slow[kind & 0xFF].load(std::memory_order_relaxed); }
+
+const char* Cop2KindName(u32 kind) {
+    if (kind < 0x80) {
+        if (kind <= 0x1B) {
+            static const char* const kBroadcast[7] = {"VADDbc", "VSUBbc", "VMADDbc", "VMSUBbc",
+                                                      "VMAXbc", "VMINIbc", "VMULbc"};
+            return kBroadcast[kind >> 2];
+        }
+        switch (kind) {
+            case 0x1C: return "VMULq";
+            case 0x1D: return "VMAXi";
+            case 0x1E: return "VMULi";
+            case 0x1F: return "VMINIi";
+            case 0x20: return "VADDq";
+            case 0x21: return "VMADDq";
+            case 0x22: return "VADDi";
+            case 0x23: return "VMADDi";
+            case 0x24: return "VSUBq";
+            case 0x25: return "VMSUBq";
+            case 0x26: return "VSUBi";
+            case 0x27: return "VMSUBi";
+            case 0x28: return "VADD";
+            case 0x29: return "VMADD";
+            case 0x2A: return "VMUL";
+            case 0x2B: return "VMAX";
+            case 0x2C: return "VSUB";
+            case 0x2D: return "VMSUB";
+            case 0x2E: return "VOPMSUB";
+            case 0x2F: return "VMINI";
+            case 0x30: return "VIADD";
+            case 0x31: return "VISUB";
+            case 0x32: return "VIADDI";
+            case 0x34: return "VIAND";
+            case 0x35: return "VIOR";
+            case 0x38: return "VCALLMS";
+            case 0x39: return "VCALLMSR";
+            default: return "COP2 special1 (other)";
+        }
+    }
+    const u32 index = kind & 0x7F;
+    if (index <= 0x0F) {
+        static const char* const kAcc[4] = {"VADDAbc", "VSUBAbc", "VMADDAbc", "VMSUBAbc"};
+        return kAcc[index >> 2];
+    }
+    if (index >= 0x18 && index <= 0x1B) return "VMULAbc";
+    switch (index) {
+        case 0x10: return "VITOF0";
+        case 0x11: return "VITOF4";
+        case 0x12: return "VITOF12";
+        case 0x13: return "VITOF15";
+        case 0x14: return "VFTOI0";
+        case 0x15: return "VFTOI4";
+        case 0x16: return "VFTOI12";
+        case 0x17: return "VFTOI15";
+        case 0x1C: return "VMULAq";
+        case 0x1D: return "VABS";
+        case 0x1E: return "VMULAi";
+        case 0x1F: return "VCLIPw";
+        case 0x20: return "VADDAq";
+        case 0x21: return "VMADDAq";
+        case 0x22: return "VADDAi";
+        case 0x23: return "VMADDAi";
+        case 0x24: return "VSUBAq";
+        case 0x25: return "VMSUBAq";
+        case 0x26: return "VSUBAi";
+        case 0x27: return "VMSUBAi";
+        case 0x28: return "VADDA";
+        case 0x29: return "VMADDA";
+        case 0x2A: return "VMULA";
+        case 0x2C: return "VSUBA";
+        case 0x2D: return "VMSUBA";
+        case 0x2E: return "VOPMULA";
+        case 0x2F: return "VNOP";
+        case 0x30: return "VMOVE";
+        case 0x31: return "VMR32";
+        case 0x34: return "VLQI";
+        case 0x35: return "VSQI";
+        case 0x36: return "VLQD";
+        case 0x37: return "VSQD";
+        case 0x38: return "VDIV";
+        case 0x39: return "VSQRT";
+        case 0x3A: return "VRSQRT";
+        case 0x3B: return "VWAITQ";
+        case 0x3C: return "VMTIR";
+        case 0x3D: return "VMFIR";
+        case 0x3E: return "VILWR";
+        case 0x3F: return "VISWR";
+        case 0x40: return "VRNEXT";
+        case 0x41: return "VRGET";
+        case 0x42: return "VRINIT";
+        case 0x43: return "VRXOR";
+        default: return "COP2 special2 (other)";
+    }
+}
+
 void Cop2Slow(Context& c, u32 word, bool flags) {
+    g_cop2_slow[Cop2Kind(word)].fetch_add(1, std::memory_order_relaxed);
     MacroRounding rounding;
     const u32 fd = (word >> 6) & 0x1F, fs = (word >> 11) & 0x1F, ft = (word >> 16) & 0x1F;
     const u32 dest = (word >> 21) & 0xF;

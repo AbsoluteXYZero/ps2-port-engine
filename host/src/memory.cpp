@@ -1,11 +1,16 @@
 #include "ps2host/memory.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "ps2host/run.h"
 #include "ps2host/vu.h"
 #include "ps2rt/generated.h"
+#include "ps2rt/lifted.h"
 
 namespace ps2host {
 
@@ -97,6 +102,17 @@ u64 Memory::Read(u32 address, u32 size) {
     // GIF_STAT, while VIF1's worker has work: what it will read once the
     // worker is done, worked out rather than waited for (Vif1Guess).
     const bool status = Vif1Guessable(address, size) && !OnVif1Worker();
+    // Counted first: a read Vif1Guess answers is a read the game made too.
+    const int index = HookIndex(address & ~3u);
+    if (index >= 0 && !OnVif1Worker()) {
+        ++read_counts_[index];
+        if (++reads_seen_ % kReaderSampleEvery == 0) {
+            const std::vector<u32>& calls = CurrentCalls();
+            const u32 function = calls.empty() ? 0 : calls.back();
+            const u32 caller = calls.size() < 2 ? 0 : calls[calls.size() - 2];
+            ++readers_[{address & ~3u, function, caller}];
+        }
+    }
     if (Vif1Busy() && Vif1Sees(address, false)) {
         u32 guess = 0;
         if (status && Vif1Guess(address, &guess)) return guess;
@@ -106,11 +122,7 @@ u64 Memory::Read(u32 address, u32 size) {
     if (!bytes) throw MemoryFault{address, false};
     u64 value = 0;
     std::memcpy(&value, bytes, size);        // the EE and the host are both little-endian
-    const int index = HookIndex(address & ~3u);
-    if (index >= 0) {
-        if (!OnVif1Worker()) ++read_counts_[index];
-        if (read_hooks_[index]) value = read_hooks_[index](address, value);
-    }
+    if (index >= 0 && read_hooks_[index]) value = read_hooks_[index](address, value);
     if (status) Vif1Settled(address, u32(value));     // read with the queue run
     return value;
 }
@@ -218,8 +230,23 @@ namespace generated {
 u8* ram_base = nullptr;
 bool ram_watched = false;
 u8* scratchpad_base = nullptr;
+u64 ram_elsewhere_counts[16] = {};
+
+namespace {
+/* PortRead's and PortWrite's calls by the physical address's top byte, for
+   the "slow paths" report (ps2host::SlowPathReport). Only the EE thread runs
+   lifted code, so plain counters. */
+u64 g_port_reads[256] = {};
+u64 g_port_writes[256] = {};
+
+u32 PortRegion(u32 address) {
+    if (address - 0x80000000u < 0x40000000u) address &= 0x1FFFFFFFu;
+    return address >> 24;
+}
+}  // namespace
 
 u64 PortRead(u32 address, u32 size, bool is_signed) {
+    ++g_port_reads[PortRegion(address)];
     u64 value = ps2host::GuestMemory().Read(address, size);
     if (is_signed && size < 8) {
         const int shift = 64 - 8 * int(size);
@@ -228,6 +255,104 @@ u64 PortRead(u32 address, u32 size, bool is_signed) {
     return value;
 }
 
-void PortWrite(u32 address, u64 value, u32 size) { ps2host::GuestMemory().Write(address, value, size); }
+void PortWrite(u32 address, u64 value, u32 size) {
+    ++g_port_writes[PortRegion(address)];
+    ps2host::GuestMemory().Write(address, value, size);
+}
 
 }  // namespace generated
+
+namespace ps2host {
+
+namespace {
+const char* RegionName(u32 top_byte) {
+    switch (top_byte) {
+        case 0x00: case 0x01: return "main RAM (off the end)";
+        case 0x10: return "EE device registers";
+        case 0x11: return "VU memory";
+        case 0x12: return "GS registers";
+        case 0x1C: case 0x1D: return "IOP RAM";
+        case 0x1F: return "BIOS ROM";
+        case 0x70: return "scratchpad (edge)";
+        default: return "other";
+    }
+}
+
+const char* WindowName(u32 window) {
+    switch (window) {
+        case 0x0: return "main RAM (off the end)";
+        case 0x1: return "devices (0x1xxxxxxx)";
+        case 0x2: case 0x3: return "main RAM, uncached mirror";
+        case 0x7: return "scratchpad (edge)";
+        case 0x8: case 0x9: return "kseg0 (cached kernel mirror)";
+        case 0xA: case 0xB: return "kseg1 (uncached kernel mirror)";
+        default: return "other";
+    }
+}
+}  // namespace
+
+/* What fell off a fast path in this run, most first: the COP2 instructions
+   Cop2Slow ran, the memory accesses RamPointerElsewhere took, and those
+   that went to the devices (PortRead, PortWrite). A large count here is a
+   fast path to add; the sampler says what each costs. */
+std::string SlowPathReport() {
+    std::string out = "slow paths (fast-path misses, most first):\n";
+    char line[160];
+    std::vector<std::pair<u64, u32>> cop2;
+    for (u32 kind = 0; kind < 256; ++kind) {
+        const u64 n = lifted::Cop2SlowCount(kind);
+        if (n) cop2.push_back({n, kind});
+    }
+    std::sort(cop2.rbegin(), cop2.rend());
+    out += "  Cop2Slow by instruction:\n";
+    if (cop2.empty()) out += "    (none)\n";
+    for (std::size_t i = 0; i < cop2.size() && i < 12; ++i) {
+        std::snprintf(line, sizeof line, "    %-22s x%llu\n", lifted::Cop2KindName(cop2[i].second),
+                      (unsigned long long)cop2[i].first);
+        out += line;
+    }
+    out += "  RamPointerElsewhere by address window:\n";
+    bool any = false;
+    for (u32 window = 0; window < 16; ++window) {
+        const u64 n = generated::ram_elsewhere_counts[window];
+        if (!n) continue;
+        any = true;
+        std::snprintf(line, sizeof line, "    0x%Xxxxxxxx %-30s x%llu\n", unsigned(window), WindowName(window),
+                      (unsigned long long)n);
+        out += line;
+    }
+    if (!any) out += "    (none)\n";
+    auto ports = [&](const char* title, const u64* counts) {
+        std::vector<std::pair<u64, u32>> seen;
+        for (u32 region = 0; region < 256; ++region)
+            if (counts[region]) seen.push_back({counts[region], region});
+        std::sort(seen.rbegin(), seen.rend());
+        out += title;
+        if (seen.empty()) out += "    (none)\n";
+        for (std::size_t i = 0; i < seen.size() && i < 8; ++i) {
+            std::snprintf(line, sizeof line, "    0x%02Xxxxxxx %-30s x%llu\n", unsigned(seen[i].second),
+                          RegionName(seen[i].second), (unsigned long long)seen[i].first);
+            out += line;
+        }
+    };
+    ports("  PortRead by region:\n", generated::g_port_reads);
+    ports("  PortWrite by region:\n", generated::g_port_writes);
+    // The code behind the register reads (sampled, Memory::kReaderSampleEvery).
+    std::vector<std::pair<u64, std::tuple<u32, u32, u32>>> readers;
+    for (const auto& [key, n] : GuestMemory().RegisterReaders()) readers.push_back({n, key});
+    std::sort(readers.rbegin(), readers.rend());
+    std::snprintf(line, sizeof line, "  register reads by function (1 in %llu sampled, scaled up):\n",
+                  (unsigned long long)Memory::kReaderSampleEvery);
+    out += line;
+    if (readers.empty()) out += "    (none)\n";
+    for (std::size_t i = 0; i < readers.size() && i < 10; ++i) {
+        const auto& [address, function, caller] = readers[i].second;
+        std::snprintf(line, sizeof line, "    0x%08X read in F_%08X (called from F_%08X)  ~x%llu\n",
+                      unsigned(address), unsigned(function), unsigned(caller),
+                      (unsigned long long)(readers[i].first * Memory::kReaderSampleEvery));
+        out += line;
+    }
+    return out;
+}
+
+}  // namespace ps2host

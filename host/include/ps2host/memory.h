@@ -22,6 +22,8 @@
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <string>
+#include <tuple>
 #include <vector>
 
 #include "ps2rt/types.h"
@@ -81,8 +83,16 @@ public:
        lookup on each of the millions of accesses a game makes cost more than
        the access. */
     std::map<u32, u64> RegisterCounts(bool written) const;
+    /* Who reads the registers: one read in kReaderSampleEvery (on the EE's
+       thread) records (register, innermost guest function, its caller), so
+       the report names the code that polls a register most. */
+    static constexpr u64 kReaderSampleEvery = 4096;
+    struct Reader { u32 address, function, caller; };
+    std::map<std::tuple<u32, u32, u32>, u64> RegisterReaders() const { return readers_; }
 
 private:
+    u64 reads_seen_ = 0;
+    std::map<std::tuple<u32, u32, u32>, u64> readers_;
     std::vector<u8> rdram_, scratchpad_, ee_registers_, vu_memory_, gs_registers_, iop_ram_, bios_;
     std::vector<ReadHook> read_hooks_;      /* per register word, both windows */
     std::vector<WriteHook> write_hooks_;
@@ -93,6 +103,11 @@ private:
 
 /* The one guest address space; the generated Read/Write hooks use it. */
 Memory& GuestMemory();
+
+/* The run's fast-path misses, most first (memory.cpp): Cop2Slow by
+   instruction, RamPointerElsewhere by address window, PortRead and PortWrite
+   by region. The host report prints it. */
+std::string SlowPathReport();
 
 }  // namespace ps2host
 

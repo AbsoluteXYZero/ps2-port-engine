@@ -182,12 +182,20 @@ std::string Scratchpad(const Channel& ch, u32 chcr, bool describe) {
             if (!mfifo) return address;
             return ring.base | (address & ring.mask);
         };
-        // Up to the scratchpad's end at a time (where SADR wraps); a
-        // quadword at a time where it is not plain memory, or in the ring.
+        // Up to the scratchpad's end at a time (where SADR wraps), and in the
+        // MFIFO's ring up to its end (where the address wraps); a quadword at
+        // a time where it is not plain memory, or the ring's mask is not one
+        // run of bits. (The ring a quadword at a time - four reads and four
+        // writes through the devices' path each - was 16% of the EE's time
+        // in DoC's cutscenes, which send all they draw through the MFIFO.)
+        const bool ring_runs = mfifo && ((ring.mask + 1) & ring.mask) == 0;
         for (u32 i = 0; i < 16 * qwc;) {
             const u32 from = kScratchpadBase + ((sadr + i) & 0x3FF0u);
-            const u32 run = std::min(16 * qwc - i, kScratchpadBase + 0x4000u - from);
-            u8* to = !mfifo && Plain(m, madr + i) ? m.Translate(madr + i, run) : nullptr;
+            u32 run = std::min(16 * qwc - i, kScratchpadBase + 0x4000u - from);
+            const u32 to_address = destination(madr + i);
+            if (ring_runs) run = std::min(run, ring.mask + 1 - (to_address & ring.mask));
+            const bool direct = !mfifo || ring_runs;
+            u8* to = direct && Plain(m, to_address) ? m.Translate(to_address, run) : nullptr;
             if (const u8* source = to ? m.Translate(from, run) : nullptr) {
                 std::memmove(to, source, run);
                 i += run;

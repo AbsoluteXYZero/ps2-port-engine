@@ -158,6 +158,11 @@ void StoreRight(u32 address, u64 value, u32 size);
    Cop2 (below, inline) runs the FMAC operations itself; Cop2Slow every one,
    decoded as it runs. */
 void Cop2Slow(Context& c, u32 word, bool flags = true);
+/* Cop2Slow's calls by instruction kind (Cop2Kind: special1's funct 0-0x3B,
+   special2's index | 0x80), for the host's "slow paths" report. */
+u32 Cop2Kind(u32 word);
+u64 Cop2SlowCount(u32 kind);
+const char* Cop2KindName(u32 kind);
 /* PS2RT_EE_ROUND_NEAREST: macro mode left rounding to nearest (vu0.cpp). */
 extern const bool kMacroNearest;
 /* COP2's FMAC operations (ADD, SUB, MUL, MADD, MSUB, MAX, MINI, with their

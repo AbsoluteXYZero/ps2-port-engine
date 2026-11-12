@@ -625,13 +625,15 @@ void Report(const Options& options, const std::string& outcome) {
     for (const auto& [service, count] : services)
         std::printf("  %4d  %-24s x%llu\n", service, SyscallName(service),
                     (unsigned long long)count);
+    // Most read (or written) first: a register a wait loop polls tops the list
+    // (in address order the list was cut before it).
     auto registers = [&](const char* title, const std::map<u32, u64>& seen) {
-        std::printf("%s: %zu\n", title, seen.size());
-        int shown = 0;
-        for (const auto& [address, count] : seen) {
-            if (shown++ == options.report_limit) break;
-            std::printf("  0x%08X x%llu\n", address, (unsigned long long)count);
-        }
+        std::printf("%s: %zu (most first)\n", title, seen.size());
+        std::vector<std::pair<u64, u32>> by_count;
+        for (const auto& [address, count] : seen) by_count.push_back({count, address});
+        std::sort(by_count.rbegin(), by_count.rend());
+        for (std::size_t i = 0; i < by_count.size() && i < std::size_t(options.report_limit); ++i)
+            std::printf("  0x%08X x%llu\n", by_count[i].second, (unsigned long long)by_count[i].first);
     };
     {
         // Where the time goes: the functions called most - a loop that never
@@ -645,6 +647,7 @@ void Report(const Options& options, const std::string& outcome) {
     }
     registers("device registers read", GuestMemory().RegisterCounts(false));
     registers("device registers written", GuestMemory().RegisterCounts(true));
+    std::printf("%s", SlowPathReport().c_str());
     for (const auto& [run, source] : stats.discovered)
         std::printf("discovered: code at %s is a copy of %s\n", Hex(run).c_str(), Hex(source).c_str());
     if (!options.discover_path.empty()) {
