@@ -293,6 +293,16 @@ void SetFastForward(unsigned factor);
    blanks, and what the screen shows, at their own pace). False, at once,
    outside real time: there the step waits for its frame. */
 bool RunIopBetweenSteps();
+/* Virtual time, from a guest thread (a game's override): the slice ends at
+   the thread's next loop head (its millisecond passes, what it brings is
+   delivered). For a wait polled with a kernel call each time round (DoC's
+   movie decoder asking the IOP's stream for its next piece): polled as fast
+   as the PC can, each ask cost little virtual time and much real time - a
+   recorded session's movie ran at half speed (32.7 ms a blank), its sound in
+   pieces. Ending the slice keeps the run's timing within 2 frames; skipping
+   to the next event (as an idle loop) put the movie 34 frames late. Nothing
+   outside virtual time. */
+void EndVirtualSlice(lifted::Context& c);
 /* Real time: the next vertical blank is due (the EE has not taken it yet). */
 bool BlankDue();
 /* --fast-until N[:F]: in real time, the blanks F times as fast (8 unless

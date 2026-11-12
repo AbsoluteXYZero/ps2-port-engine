@@ -1440,6 +1440,12 @@ void SetFastForward(unsigned factor) {
 }
 unsigned FastForward() { return g_fast_forward.load(std::memory_order_relaxed); }
 
+void EndVirtualSlice(lifted::Context& c) {
+    Scheduler& s = S();
+    if (!s.virtual_time || s.in_interrupt || !s.current || &c != &s.current->context) return;
+    SpendBudget(c);
+}
+
 bool RunIopBetweenSteps() {
     Scheduler& s = S();
     if (!s.realtime || s.in_interrupt || !s.current) return false;
