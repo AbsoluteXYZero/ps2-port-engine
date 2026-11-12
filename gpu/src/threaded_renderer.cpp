@@ -56,6 +56,9 @@ public:
     explicit ThreadedGsRenderer(std::unique_ptr<GsRenderer> inner) : inner_(std::move(inner)) {
         scale_ = inner_->Scale();
         open_.reserve(kChunk + 4096);
+        held_.reserve(4096);
+        held_states_.reserve(64);
+        held_vertex_buffer_.reserve(kHeldVertices + 4096);
         thread_ = std::thread([this] { Run(); });
     }
     ~ThreadedGsRenderer() override {
@@ -88,9 +91,14 @@ public:
         const std::uint64_t key = TargetKey(state.fbp, state.fbw, state.psm);
         if (MayHold(state, key)) {
             if (held_.empty()) held_key_ = key;
-            held_.push_back(HeldDraw{state, std::vector<GsVertex>(vertices, vertices + count)});
-            held_vertices_ += count;
-            if (held_vertices_ >= kHeldVertices) ReleaseHeld();
+            // The state kept once while it stays the same (a silhouette's
+            // thousands of triangles share one); the vertices in one buffer.
+            const bool same_state = !held_states_.empty() &&
+                                    std::memcmp(&held_states_.back(), &state, sizeof state) == 0;
+            if (!same_state) held_states_.push_back(state);
+            held_.push_back(HeldDraw{held_states_.size() - 1, held_vertex_buffer_.size(), count});
+            held_vertex_buffer_.insert(held_vertex_buffer_.end(), vertices, vertices + count);
+            if (held_vertex_buffer_.size() >= kHeldVertices) ReleaseHeld();
             return;
         }
         if (!held_.empty() && !MayPass(state, key)) ReleaseHeld();
@@ -99,8 +107,8 @@ public:
 
 private:
     struct HeldDraw {
-        GsDrawState state;
-        std::vector<GsVertex> vertices;
+        std::size_t state;                  // in held_states_
+        std::size_t first, count;           // in held_vertex_buffer_
     };
     static constexpr std::size_t kHeldVertices = 1 << 16;     // released at this many, whatever comes
 
@@ -123,16 +131,19 @@ private:
     }
     void ReleaseHeld() {
         if (held_.empty() || releasing_) return;
-        releasing_ = true;
-        std::vector<HeldDraw> draws;
-        draws.swap(held_);
-        held_vertices_ = 0;
-        for (const HeldDraw& d : draws) Emit(d.state, d.vertices.data(), d.vertices.size());
+        releasing_ = true;          // (Emit holds nothing meanwhile: MayHold)
+        for (const HeldDraw& d : held_)
+            Emit(held_states_[d.state], held_vertex_buffer_.data() + d.first, d.count);
+        // Emptied, their memory kept for the next held draws.
+        held_.clear();
+        held_states_.clear();
+        held_vertex_buffer_.clear();
         releasing_ = false;
     }
     std::vector<HeldDraw> held_;
+    std::vector<GsDrawState> held_states_;
+    std::vector<GsVertex> held_vertex_buffer_;
     std::uint64_t held_key_ = 0;
-    std::size_t held_vertices_ = 0;
     bool releasing_ = false;
     std::uint64_t last_drawn_key_ = ~std::uint64_t(0);     // the target of the last draw recorded
 
