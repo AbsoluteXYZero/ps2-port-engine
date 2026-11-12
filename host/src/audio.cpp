@@ -319,6 +319,15 @@ void Device::Render(float* out, unsigned frames) {
         // Ran dry: what was playing fades to silence, and the ring fills to
         // the target before it plays again.
         if (log) ++stats.ran_dry;
+        // Always in the log, each one (rare: nothing to cost): the sound's
+        // gap, the frame it came at and how long the SPU2 had sent nothing -
+        // a player's session shows its own dropouts.
+        {
+            const auto since_batch = std::chrono::steady_clock::now() - last_batch;
+            const double quiet_ms = std::chrono::duration<double, std::milli>(since_batch).count();
+            std::fprintf(stderr, "[audio] ran dry at frame %llu (no sound from the SPU2 for %.1f ms)\n",
+                         (unsigned long long)EeFrames(), quiet_ms);
+        }
         for (unsigned n = 0; k < frames; ++k, ++n) {
             const float g = n < kFadeFrames ? float(kFadeFrames - n) / float(kFadeFrames) : 0.0f;
             out[2 * k] = last[0] * g;
@@ -594,11 +603,13 @@ void AudioFrames(const short* frames, unsigned count) {
         d.wav_frames += count;
     }
     if (!d.open) return;
+    // The batch's time, always (a dropout's line says how long none came).
+    const auto now = std::chrono::steady_clock::now();
+    const auto previous = d.last_batch;
+    d.last_batch = now;
     if (d.log) {
-        const auto now = std::chrono::steady_clock::now();
-        if (d.last_batch.time_since_epoch().count())
-            AtomicMax(d.stats.longest_ms, std::chrono::duration<double, std::milli>(now - d.last_batch).count());
-        d.last_batch = now;
+        if (previous.time_since_epoch().count())
+            AtomicMax(d.stats.longest_ms, std::chrono::duration<double, std::milli>(now - previous).count());
         ++d.stats.batches;
         LogStats(d);
     }
