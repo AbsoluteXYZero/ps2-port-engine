@@ -1,0 +1,43 @@
+#version 450
+// Field mode's two fields as one picture (VulkanDisplay::PresentImageRowsAt):
+// the two woven - a field line of the upper field, then one of the lower -
+// and each line of the field NOT shown now kept only as far as it lies
+// between the shown field's lines above and below it: the median of the
+// three, per channel (as PCSX2's adaptive deinterlacers limit the other
+// field). Still pictures in both fields (the opening movie's text) keep all
+// their lines; what is in the shown field alone (Dirge of Cerberus's
+// subtitles, drawn into the field about to be shown) is not striped by the
+// other field's lines without it; and what the other field holds that the
+// shown one does not (a skipped movie's leftovers) does not show.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D woven;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D shown;
+layout(push_constant) uniform Params {
+    ivec2 size;         // the woven picture, in pixels (twice a field's rows)
+    int line_rows;      // a field line's rows (the internal resolution's scale)
+    int shown_parity;   // 0: the upper field is the one shown now, 1: the lower
+} p;
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (at.x >= p.size.x || at.y >= p.size.y) return;
+    const vec4 own = texelFetch(woven, at, 0);
+    const int line = at.y / p.line_rows;
+    if ((line & 1) == p.shown_parity) {
+        imageStore(shown, at, own);
+        return;
+    }
+    // The shown field's lines either side (the same row within the line).
+    const int row = at.y - line * p.line_rows;
+    const int last_line = p.size.y / p.line_rows - 1;
+    int above = line - 1;
+    int below = line + 1;
+    if (above < 0) above = below;
+    if (below > last_line) below = above;
+    const vec4 a = texelFetch(woven, ivec2(at.x, above * p.line_rows + row), 0);
+    const vec4 b = texelFetch(woven, ivec2(at.x, below * p.line_rows + row), 0);
+    // The median of a, b and own.
+    const vec4 median = max(min(a, b), min(max(a, b), own));
+    imageStore(shown, at, median);
+}

@@ -21,6 +21,7 @@
 #include "downsample_comp.h"
 #include "fxaa_comp.h"
 #include "crt_comp.h"
+#include "deint_comp.h"
 #include "smaa_blend_comp.h"
 #include "smaa_edges_comp.h"
 #include "smaa_weights_comp.h"
@@ -354,6 +355,26 @@ private:
     /* `source` (TRANSFER_SRC, width x height) through crt.comp into crt_out_
        (the shown size, left TRANSFER_SRC), in cmd_. */
     void RecordCrt(VkImage source, std::uint32_t width, std::uint32_t height, bool grille);
+    // Field mode (PresentImageRowsAt): the two fields woven into deint_.in,
+    // drawn by deint.comp into deint_.out - each line of the field not shown
+    // limited by the shown field's lines beside it - then copied into the
+    // picture. Images, set and pipeline of its own.
+    struct Deinterlace {
+        VkImage in = VK_NULL_HANDLE, out = VK_NULL_HANDLE;
+        VkDeviceMemory in_memory = VK_NULL_HANDLE, out_memory = VK_NULL_HANDLE;
+        VkImageView in_view = VK_NULL_HANDLE, out_view = VK_NULL_HANDLE;
+        VkSampler sampler = VK_NULL_HANDLE;
+        VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+        VkDescriptorPool descriptors = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        std::uint32_t width = 0, height = 0;
+        bool failed = false;                // could not be made: the fields woven as they are
+    } deint_;
+    /* The pipeline (once) and the images at this size; false when there are none. */
+    bool EnsureDeint(std::uint32_t width, std::uint32_t height);
+    void DestroyDeintImages();
     // SMAA: post_in_ through its edges and blending weights (images of the
     // picture's size) into post_out_ - smaa_edges, smaa_weights and
     // smaa_blend.comp, each with a set of its own (three samplers, an
@@ -1205,6 +1226,138 @@ void VulkanDisplay::RecordCrt(VkImage source, std::uint32_t width, std::uint32_t
             VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
 }
 
+void VulkanDisplay::DestroyDeintImages() {
+    Deinterlace& d = deint_;
+    if (d.in_view) vkDestroyImageView(device_, d.in_view, nullptr);
+    if (d.out_view) vkDestroyImageView(device_, d.out_view, nullptr);
+    if (d.in) vkDestroyImage(device_, d.in, nullptr);
+    if (d.out) vkDestroyImage(device_, d.out, nullptr);
+    if (d.in_memory) vkFreeMemory(device_, d.in_memory, nullptr);
+    if (d.out_memory) vkFreeMemory(device_, d.out_memory, nullptr);
+    d.in_view = d.out_view = VK_NULL_HANDLE;
+    d.in = d.out = VK_NULL_HANDLE;
+    d.in_memory = d.out_memory = VK_NULL_HANDLE;
+    d.width = d.height = 0;
+}
+
+bool VulkanDisplay::EnsureDeint(std::uint32_t width, std::uint32_t height) {
+    Deinterlace& d = deint_;
+    if (d.failed) return false;
+    if (d.out && d.width == width && d.height == height) return true;
+    d.failed = true;                        // until it is all made
+    if (!d.pipeline) {
+        // As crt.comp's: the woven picture read (texelFetch), the picture written.
+        VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
+        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if (!Check(vkCreateSampler(device_, &sci, nullptr, &d.sampler), "vkCreateSampler (deinterlace)")) return false;
+        VkDescriptorSetLayoutBinding bindings[2] = {};
+        bindings[0].binding = 0;
+        bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[0].descriptorCount = 1;
+        bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[1].binding = 1;
+        bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        bindings[1].descriptorCount = 1;
+        bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        lci.bindingCount = 2;
+        lci.pBindings = bindings;
+        if (!Check(vkCreateDescriptorSetLayout(device_, &lci, nullptr, &d.set_layout), "deinterlace set layout"))
+            return false;
+        const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1},
+                                               {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
+        VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dpi.maxSets = 1;
+        dpi.poolSizeCount = 2;
+        dpi.pPoolSizes = sizes;
+        if (!Check(vkCreateDescriptorPool(device_, &dpi, nullptr, &d.descriptors), "deinterlace descriptor pool"))
+            return false;
+        VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        dai.descriptorPool = d.descriptors;
+        dai.descriptorSetCount = 1;
+        dai.pSetLayouts = &d.set_layout;
+        if (!Check(vkAllocateDescriptorSets(device_, &dai, &d.set), "deinterlace descriptor set")) return false;
+        const VkPushConstantRange params{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+        VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pli.setLayoutCount = 1;
+        pli.pSetLayouts = &d.set_layout;
+        pli.pushConstantRangeCount = 1;
+        pli.pPushConstantRanges = &params;
+        if (!Check(vkCreatePipelineLayout(device_, &pli, nullptr, &d.layout), "deinterlace pipeline layout"))
+            return false;
+        VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        smi.codeSize = sizeof spirv_deint_comp;
+        smi.pCode = spirv_deint_comp;
+        VkShaderModule module = VK_NULL_HANDLE;
+        if (!Check(vkCreateShaderModule(device_, &smi, nullptr, &module), "deinterlace shader")) return false;
+        VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cpi.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        cpi.stage.module = module;
+        cpi.stage.pName = "main";
+        cpi.layout = d.layout;
+        const VkResult made = vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &cpi, nullptr, &d.pipeline);
+        vkDestroyShaderModule(device_, module, nullptr);
+        if (!Check(made, "deinterlace pipeline")) return false;
+    }
+    // Earlier pictures may still read the old images.
+    {
+        std::lock_guard<std::mutex> hold(g_queue_lock);
+        vkDeviceWaitIdle(device_);
+    }
+    DestroyDeintImages();
+    struct Made { VkImage* image; VkDeviceMemory* memory; VkImageView* view; VkImageUsageFlags usage; };
+    const Made made[2] = {
+        {&d.in, &d.in_memory, &d.in_view, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT},
+        {&d.out, &d.out_memory, &d.out_view, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT},
+    };
+    for (const Made& m : made) {
+        VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+        ici.extent = {width, height, 1};
+        ici.mipLevels = 1;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = m.usage;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (!Check(vkCreateImage(device_, &ici, nullptr, m.image), "vkCreateImage (deinterlace)")) return false;
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(device_, *m.image, &req);
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (!Check(vkAllocateMemory(device_, &mai, nullptr, m.memory), "vkAllocateMemory (deinterlace)")) return false;
+        vkBindImageMemory(device_, *m.image, *m.memory, 0);
+        VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vci.image = *m.image;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (!Check(vkCreateImageView(device_, &vci, nullptr, m.view), "vkCreateImageView (deinterlace)")) return false;
+    }
+    const VkDescriptorImageInfo in{d.sampler, d.in_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo out{VK_NULL_HANDLE, d.out_view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet writes[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    writes[0].dstSet = writes[1].dstSet = d.set;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = &in;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    writes[1].pImageInfo = &out;
+    vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
+    d.width = width;
+    d.height = height;
+    d.failed = false;
+    return true;
+}
+
 bool VulkanDisplay::MakeSmaaImage(int which, VkFormat format, std::uint32_t width, std::uint32_t height,
                                   VkImageUsageFlags usage) {
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -1866,8 +2019,40 @@ bool VulkanDisplay::PresentImageRowsAt(std::uint64_t image, int layout, std::uin
             rows.push_back(region(upper + from, upper + to, 2 * from, 2 * from + (to - from)));
             rows.push_back(region(lower + from, lower + to, 2 * from + k, 2 * from + k + (to - from)));
         }
-        vkCmdBlitImage(p.copy, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p.image,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, std::uint32_t(rows.size()), rows.data(), VK_FILTER_NEAREST);
+        // Woven as they are, the field not shown striped what was in the
+        // shown one alone (Dirge of Cerberus's subtitles) and showed what it
+        // alone held (a skipped movie's leftovers): through deint.comp, its
+        // lines limited by the shown field's beside them.
+        if (EnsureDeint(width, shown_height)) {
+            Deinterlace& d = deint_;
+            Barrier(p.copy, d.in, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            vkCmdBlitImage(p.copy, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d.in,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, std::uint32_t(rows.size()), rows.data(),
+                           VK_FILTER_NEAREST);
+            Barrier(p.copy, d.in, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            Barrier(p.copy, d.out, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            vkCmdBindPipeline(p.copy, VK_PIPELINE_BIND_POINT_COMPUTE, d.pipeline);
+            vkCmdBindDescriptorSets(p.copy, VK_PIPELINE_BIND_POINT_COMPUTE, d.layout, 0, 1, &d.set, 0, nullptr);
+            // deint.comp's: the woven size, a field line's rows, which field is shown.
+            const std::int32_t shown_parity = std::int32_t(top) == upper ? 0 : 1;
+            const std::int32_t params[4] = {w, std::int32_t(shown_height), k, shown_parity};
+            vkCmdPushConstants(p.copy, d.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, params);
+            vkCmdDispatch(p.copy, (width + 7) / 8, (shown_height + 7) / 8, 1);
+            Barrier(p.copy, d.out, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT);
+            const VkImageBlit whole = region(0, std::int32_t(shown_height), 0, std::int32_t(shown_height));
+            vkCmdBlitImage(p.copy, d.out, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p.image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &whole, VK_FILTER_NEAREST);
+        } else {
+            vkCmdBlitImage(p.copy, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p.image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, std::uint32_t(rows.size()), rows.data(),
+                           VK_FILTER_NEAREST);
+        }
     }
     Barrier(p.copy, p.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -2618,6 +2803,12 @@ VulkanDisplay::~VulkanDisplay() {
     if (post_descriptors_) vkDestroyDescriptorPool(device_, post_descriptors_, nullptr);
     if (post_set_layout_) vkDestroyDescriptorSetLayout(device_, post_set_layout_, nullptr);
     if (post_sampler_) vkDestroySampler(device_, post_sampler_, nullptr);
+    DestroyDeintImages();
+    if (deint_.pipeline) vkDestroyPipeline(device_, deint_.pipeline, nullptr);
+    if (deint_.layout) vkDestroyPipelineLayout(device_, deint_.layout, nullptr);
+    if (deint_.descriptors) vkDestroyDescriptorPool(device_, deint_.descriptors, nullptr);
+    if (deint_.set_layout) vkDestroyDescriptorSetLayout(device_, deint_.set_layout, nullptr);
+    if (deint_.sampler) vkDestroySampler(device_, deint_.sampler, nullptr);
     DestroyCrtImages();
     if (crt_pipeline_) vkDestroyPipeline(device_, crt_pipeline_, nullptr);
     if (crt_layout_) vkDestroyPipelineLayout(device_, crt_layout_, nullptr);
