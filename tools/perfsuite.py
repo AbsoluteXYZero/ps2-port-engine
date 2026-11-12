@@ -238,6 +238,14 @@ def main(argv=None) -> int:
     out = os.path.abspath(args.out or game.path(os.path.join(game.build, "perf", time.strftime("%Y%m%d-%H%M%S"))))
     os.makedirs(out, exist_ok=True)
     print("perfsuite: %d scenes, %s; output in %s" % (len(scenes), os.path.basename(exe), out), flush=True)
+    # The executable and its symbols kept with the samples: they are resolved
+    # with this copy, so a rebuild meanwhile cannot give them a wrong name
+    # (addresses from one build looked up in another name other functions).
+    symbols_exe = os.path.join(out, "sampled.exe")
+    shutil.copy(exe, symbols_exe)
+    pdb = os.path.splitext(exe)[0] + ".pdb"
+    if os.path.exists(pdb):
+        shutil.copy(pdb, os.path.join(out, os.path.splitext(os.path.basename(exe))[0] + ".pdb"))
 
     # Timing: each session replayed to its last scene's end, --repeat times.
     sessions = collections.OrderedDict()
@@ -291,7 +299,7 @@ def main(argv=None) -> int:
             print("  scene %s, sampled run: %.0f s" % (scene["name"], time.time() - started), flush=True)
             with open(os.path.join(work, "run.log"), encoding="utf-8", errors="replace") as handle:
                 log = handle.read()
-            busy, host_top = host_profile(exe, raw, 12) if os.path.exists(raw) else (None, [])
+            busy, host_top = host_profile(symbols_exe, raw, 12) if os.path.exists(raw) else (None, [])
             chains = guest_chains(raw + ".guest", 8)
             slow = section(log, "slow paths", 40)
             profiles[scene["name"]] = {"busy": busy, "host": host_top, "chains": chains, "slow": slow}
