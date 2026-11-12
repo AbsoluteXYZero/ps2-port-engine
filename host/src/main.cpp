@@ -205,6 +205,12 @@ std::vector<std::string> PlayArguments(const char* self) {
         if (!std::getenv("PS2HOST_AUDIO_LATENCY_MS")) _putenv_s("PS2HOST_AUDIO_LATENCY_MS", "150");
         if (!std::getenv("PS2HOST_AUDIO_STRETCH")) _putenv_s("PS2HOST_AUDIO_STRETCH", "0.15");
         std::fprintf(stderr, "[port] recording this session (record_play): %s\n", session.string().c_str());
+    } else if (!std::getenv("PS2HOST_FRAME_LOG")) {
+        // Not recorded: the frame log beside the executable all the same
+        // (frames.log: each blank's real time, game pictures, GS busy), so a
+        // player's session shows its own slow stretches - with the log's
+        // "[audio] ran dry" lines, its own dropouts.
+        _putenv_s("PS2HOST_FRAME_LOG", (here / "frames.log").string().c_str());
     }
     return arguments;
 #else
