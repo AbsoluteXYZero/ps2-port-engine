@@ -327,6 +327,8 @@ void Device::Render(float* out, unsigned frames) {
             const double quiet_ms = std::chrono::duration<double, std::milli>(since_batch).count();
             std::fprintf(stderr, "[audio] ran dry at frame %llu (no sound from the SPU2 for %.1f ms)\n",
                          (unsigned long long)EeFrames(), quiet_ms);
+            // On the profiler's timeline too: every lane at that moment.
+            if (timeline::On()) timeline::Instant("sound ran dry (ms quiet)", timeline::Now(), u64(quiet_ms));
         }
         for (unsigned n = 0; k < frames; ++k, ++n) {
             const float g = n < kFadeFrames ? float(kFadeFrames - n) / float(kFadeFrames) : 0.0f;
