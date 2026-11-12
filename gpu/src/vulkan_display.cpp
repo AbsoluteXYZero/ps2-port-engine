@@ -522,7 +522,18 @@ bool VulkanDisplay::Init(const char* title, int width, int height) {
                      gamepads);
     }
     if (!Check(volkInitialize(), "volkInitialize (is there a Vulkan driver?)")) return false;
-    window_ = SDL_CreateWindow(title, width, height, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+    // PS2HOST_WINDOW_START, for test runs on a machine someone is using:
+    // "minimized" - on the taskbar, never taking the focus (nothing is
+    // presented while minimized: not for timing the present path);
+    // "background" - shown without taking the focus, so presents and vsync
+    // run as in play (for timing runs).
+    SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
+    const char* start = std::getenv("PS2HOST_WINDOW_START");
+    const std::string start_mode = start ? start : "";
+    if (start_mode == "minimized" || start_mode == "background")
+        SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+    if (start_mode == "minimized") flags |= SDL_WINDOW_MINIMIZED;
+    window_ = SDL_CreateWindow(title, width, height, flags);
     if (!window_) {
         error_ = std::string("SDL_CreateWindow: ") + SDL_GetError();
         return false;

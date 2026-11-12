@@ -330,6 +330,22 @@ std::string SampleReport(int top) {
             ++written;
         }
         std::fclose(out);
+        // The same samples' guest call stacks, innermost first, one line each
+        // in the same order (0: none), beside it as <file>.guest - for
+        // engine/tools/perfsuite.py, which ranks them.
+        const std::string guest_path = std::string(raw_path) + ".guest";
+        if (std::FILE* guest_out = std::fopen(guest_path.c_str(), "w")) {
+            for (std::size_t i = 0; i < count; ++i) {
+                if (!in[i]) continue;
+                const bool has = (i + 1) * kGuest <= s.guest.size();
+                for (int n = 0; n < kGuest; ++n) {
+                    const std::uint32_t a = has ? s.guest[i * kGuest + n] : 0;
+                    std::fprintf(guest_out, n ? " %08X" : "%08X", unsigned(a));
+                }
+                std::fputc('\n', guest_out);
+            }
+            std::fclose(guest_out);
+        }
         char text[160];
         std::snprintf(text, sizeof text, "sample: %zu samples into %s\n", written, raw_path);
         return text;
