@@ -469,6 +469,94 @@ inline void MacroFmac(Context& c, u32 word, FmacForm f, bool flags) {
 }
 #endif
 
+/* The other COP2 instructions a lifted call site meets most, run here without
+   Cop2Slow's decode and its rounding mode set and restored. Each gives what
+   Cop2Slow gives, bit for bit (host test Cop2QuickIsCop2Slow):
+   - VFTOIn: the product with a power of two is exact in double, and the
+     conversion to an integer truncates whatever the rounding mode is.
+   - VCLIPw: compares, which do not round.
+   - VITOFn: exact while each lane it writes is within 2^24 of zero (a float
+     holds 24 bits); a larger one goes to Cop2Slow, whose narrowing rounds
+     toward zero.
+   - VOPMULA, VOPMSUB: MacroFmac's lanes on the operands turned (fs.yzx,
+     ft.zxy), in its rounding mode.
+   A function of Dirge of Cerberus' cutscenes (0x002F5B80) has 63 VCLIPs,
+   109 VFTOIs, 76 VITOFs and 22 outer products, all through Cop2Slow before.
+   False for every other instruction: the caller runs it. */
+PS2RT_VU_INLINE bool Cop2Quick(Context& c, u32 word, bool flags) {
+    const u32 funct = word & 0x3F;
+    const u32 fd = (word >> 6) & 0x1F, fs = (word >> 11) & 0x1F, ft = (word >> 16) & 0x1F;
+    const u32 dest = (word >> 21) & 0xF;
+    const u32 index = (word & 3) | ((word >> 4) & 0x7C);
+    const bool second_table = funct >= 0x3C;
+#if PS2RT_VU_SSE
+    const bool opmsub = funct == 0x2E;
+    const bool opmula = second_table && index == 0x2E;
+    if (opmsub || opmula) {
+        const unsigned saved = _mm_getcsr();
+        if (!kMacroNearest) _mm_setcsr((saved & ~0x6000u) | 0x6000u | 0x8000u | 0x0040u);
+        const __m128i fs_lanes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(c.vf[fs]));
+        const __m128i ft_lanes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(c.vf[ft]));
+        const __m128i a = _mm_shuffle_epi32(fs_lanes, _MM_SHUFFLE(3, 0, 2, 1));
+        const __m128i b = _mm_shuffle_epi32(ft_lanes, _MM_SHUFFLE(3, 1, 0, 2));
+        const __m128i acc = _mm_loadu_si128(reinterpret_cast<const __m128i*>(c.vacc));
+        __m128i r;
+        if (opmsub) r = MacroLanes<kMsub>(a, b, acc);
+        else r = MacroLanes<kMul>(a, b, acc);
+        if (!kMacroNearest) _mm_setcsr(saved);
+        u32 out[4];
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out), r);
+        out[3] = 0;
+        if (flags) MacroFlags(c, out, dest & 0xEu);
+        u32* to = nullptr;
+        if (opmula) to = c.vacc;
+        else if (fd != 0) to = c.vf[fd];
+        if (to)
+            for (int lane = 0; lane < 3; ++lane)
+                if (dest & (8u >> lane)) to[lane] = out[lane];
+        return true;
+    }
+#endif
+    if (!second_table) return false;
+    constexpr double kScale[4] = {1.0, 16.0, 4096.0, 32768.0};
+    const u32* a = c.vf[fs];
+    if (index >= 0x14 && index <= 0x17) {                  /* vftoi0/4/12/15 */
+        u32 v[4];
+        for (int lane = 0; lane < 4; ++lane) v[lane] = FloatToInt(Value(a[lane]) * kScale[index & 3]);
+        if (ft != 0)
+            for (int lane = 0; lane < 4; ++lane)
+                if (dest & (8u >> lane)) c.vf[ft][lane] = v[lane];
+        return true;
+    }
+    if (index >= 0x10 && index <= 0x13) {                  /* vitof0/4/12/15 */
+        for (int lane = 0; lane < 4; ++lane) {
+            if (!(dest & (8u >> lane))) continue;
+            const s32 number = (s32)a[lane];
+            if (number > (1 << 24) || number < -(1 << 24)) return false;
+        }
+        u32 v[4];
+        for (int lane = 0; lane < 4; ++lane) v[lane] = Result((double)(s32)a[lane] / kScale[index & 3]);
+        if (ft != 0)
+            for (int lane = 0; lane < 4; ++lane)
+                if (dest & (8u >> lane)) c.vf[ft][lane] = v[lane];
+        return true;
+    }
+    if (index == 0x1F) {                                   /* vclipw */
+        if (!flags) return true;
+        // |w|: Clean keeps the sign apart, so clearing it first is the same.
+        const double w = Value(c.vf[ft][3] & ~kSign);
+        u32 judged = 0;
+        for (int lane = 0; lane < 3; ++lane) {
+            const double value = Value(a[lane]);
+            if (value > w) judged |= 1u << (2 * lane);
+            if (value < -w) judged |= 2u << (2 * lane);
+        }
+        c.vc[18] = ((c.vc[18] << 6) | judged) & 0xFFFFFFu;
+        return true;
+    }
+    return false;
+}
+
 /* Always inlined, with the decode above: at a lifted call site the word is a
    constant, and only there does the decode fold away (a profile-guided build
    left Cop2 out of line - the decode run every time, 2-3% of the EE). What it
@@ -485,6 +573,7 @@ PS2RT_VU_INLINE void Cop2(Context& c, u32 word) {
         return;
     }
 #endif
+    if (Cop2Quick(c, word, true)) return;
     Cop2Slow(c, word, true);
 }
 
@@ -499,6 +588,7 @@ PS2RT_VU_INLINE void VuCop2(Context& c, u32 word) {
         return;
     }
 #endif
+    if (Cop2Quick(c, word, false)) return;
     Cop2Slow(c, word, false);
 }
 

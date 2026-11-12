@@ -987,6 +987,59 @@ void VuLanesAreTheModel() {
     Check(wrong == 0, what);
 }
 
+// Cop2Quick (lifted.h) gives what Cop2Slow gives: VFTOI, VITOF, VCLIP,
+// VOPMULA and VOPMSUB, every dest mask and register, with and without the
+// flags, on the same rich bit patterns plus small integers (VITOF's exact
+// range and its edge at 2^24).
+void Cop2QuickIsCop2Slow() {
+    auto quick = std::make_unique<lifted::Context>(), slow = std::make_unique<lifted::Context>();
+    u32 seed = 77, wrong = 0, runs = 0, handled = 0;
+    auto next = [&] { return seed = seed * 1664525u + 1013904223u; };
+    auto value = [&]() -> u32 {
+        const u32 r = next(), sign = r & 0x80000000u;
+        switch ((r >> 8) % 10) {
+            case 0: return sign;
+            case 1: return sign | (r & 0x007FFFFFu);
+            case 2: return sign | 0x7F800000u | ((r >> 4) & 1);
+            case 3: return sign | 0x7F000000u | (next() & 0x007FFFFFu);
+            case 4: return sign | 0x00800000u | (next() & 0x00FFFFFFu);
+            case 5: return sign | 0x3F800000u | (next() & 0x007FFFFFu);
+            case 6: return u32(s32(next() % 2001) - 1000);
+            case 7: return u32((s32)(next() % 5) - 2 + ((next() & 1) ? (1 << 24) : -(1 << 24)));
+            default: return next();
+        }
+    };
+    const u32 kSecond[] = {0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x1F, 0x2E};
+    for (int i = 0; i < 200000; ++i) {
+        for (auto& v : quick->vf) for (u32& lane : v) lane = value();
+        for (u32& lane : quick->vacc) lane = value();
+        for (u32& reg : quick->vc) reg = next();
+        const u32 dest = next() % 16, fs = next() % 32, ft = next() % 32, fd = next() % 32;
+        u32 word = 0x4A000000u | dest << 21 | ft << 16 | fs << 11;
+        const u32 pick = next() % 11;
+        if (pick == 10) {
+            word |= fd << 6 | 0x2Eu;                                         // vopmsub
+        } else {
+            const u32 index = kSecond[pick];
+            word |= (index >> 2) << 6 | 0x3Cu | (index & 3);
+        }
+        const bool flags = (next() & 3) != 0;
+        *slow = *quick;
+        if (lifted::Cop2Quick(*quick, word, flags)) ++handled;
+        else lifted::Cop2Slow(*quick, word, flags);
+        lifted::Cop2Slow(*slow, word, flags);
+        ++runs;
+        if (std::memcmp(quick->vf, slow->vf, sizeof quick->vf) != 0 ||
+            std::memcmp(quick->vacc, slow->vacc, sizeof quick->vacc) != 0 ||
+            std::memcmp(quick->vc, slow->vc, sizeof quick->vc) != 0)
+            ++wrong;
+    }
+    char what[128];
+    std::snprintf(what, sizeof what, "COP2 quick paths match Cop2Slow (%u of %u differ, %u run quick)",
+                  wrong, runs, handled);
+    Check(wrong == 0 && handled > runs / 2, what);
+}
+
 // libmc2's handlers over a directory (mc2.h): a save made and read back, the
 // listing the game's "open" reads sizes from, the answers it maps to errors.
 void MemoryCardKeepsSaves() {
@@ -1905,6 +1958,7 @@ int main() {
     VifRunsMicroprogramsOnAVu();
     MemoryCardKeepsSaves();
     VuLanesAreTheModel();
+    Cop2QuickIsCop2Slow();
     VuCompiledIsTheInterpreter();
     VuFastIsTheExactButFlags();
     VuTimingIsVisible();
