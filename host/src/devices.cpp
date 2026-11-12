@@ -36,6 +36,7 @@
 #include <mutex>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "ps2host/flight.h"
@@ -332,9 +333,21 @@ std::deque<u8> g_fifo_rest;                             // what the FIFO gives n
 
 bool LateReadBack() {
     static const bool on = Setting("late_readback", "off") == "on";
-    // Not under --gs-step: a late answer is the newest finished, which depends
-    // on the PC's timing.
-    return on && Vif1Async() && GsThreaded() && !GsStep();
+    return on && Vif1Async() && GsThreaded();
+}
+
+// --gs-step: the answer is the previous read of its kind, always (waited for
+// if the GS has not finished it) - the newest finished would depend on the
+// PC's timing. In a recorded DoC session's replay, about 1500 reads answered
+// so, none waited for.
+void WaitForRead(GsLateRead& read) {
+    if (read.done.load(std::memory_order_acquire)) return;
+    Timed timed(Section::GsWait);
+    while (!read.done.load(std::memory_order_acquire)) {
+        // A worker that failed skips the read: its failure is thrown here.
+        if (!Vif1Busy()) JoinVif1("late read");
+        std::this_thread::yield();
+    }
 }
 
 // Only small read-backs are answered late: a game that reads the whole
@@ -348,6 +361,14 @@ u64 LateKey(u32 madr, std::size_t bytes) { return u64(madr) << 32 | u64(bytes); 
 bool AnsweredLate(u32 madr, std::vector<u8>& bytes) {
     if (!LateReadBack() || bytes.size() > kLateMaxBytes) return false;
     LateReads& reads = g_late_reads[LateKey(madr, bytes.size())];
+    // --gs-step: the oldest queued (the previous read; only one is queued).
+    if (GsStep() && !reads.queued.empty()) {
+        std::shared_ptr<GsLateRead> previous = reads.queued.front();
+        WaitForRead(*previous);
+        reads.answer = std::move(previous->data);
+        reads.answer_rest = std::move(previous->rest);
+        reads.queued.pop_front();
+    }
     // The newest finished read becomes the answer; older ones are dropped.
     for (std::size_t i = reads.queued.size(); i-- > 0;) {
         if (!reads.queued[i]->done.load(std::memory_order_acquire)) continue;
