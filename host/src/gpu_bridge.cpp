@@ -2215,22 +2215,25 @@ void Rescale(Bridge& b, u32 scale) {
    PS2HOST_FIELD_BLEND=0 shows each field as it is.
    Returns the row (at the internal resolution) where the other field
    starts, for PresentImageRowsAt; -1 for no blend. */
-/* The pages the last eight pictures showed (PresentGpuPicture): the game
-   alternating two fields while they are not all one. Two were too few: the
-   opening movie (30 pictures a second) shows a field twice in a row at
-   times, and every such picture went out with half its lines. */
-constexpr int kShownKept = 8;
-u32 g_shown_fbp[kShownKept] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
+/* The game alternating two fields: a page other than this one shown in the
+   last 4 pictures (PresentGpuPicture). The opening movie alternates every
+   picture (three paced runs: never the same page twice in a row); the slack
+   keeps the weave through a picture repeated late. Longer kept it on after
+   a skipped movie: 60 pictures showed a dim leftover movie picture woven
+   into the black for 12 frames. */
+constexpr u64 kAlternatingPictures = 4;
+u32 g_shown_page = ~0u;
+u64 g_shown_count = 0, g_page_changed_at = 0;
 
 void NoteShown(u32 fbp) {
-    for (int i = kShownKept - 1; i > 0; --i) g_shown_fbp[i] = g_shown_fbp[i - 1];
-    g_shown_fbp[0] = fbp;
+    ++g_shown_count;
+    if (fbp == g_shown_page) return;
+    if (g_shown_page != ~0u) g_page_changed_at = g_shown_count;
+    g_shown_page = fbp;
 }
 
 bool FieldsAlternating() {
-    for (int i = 1; i < kShownKept; ++i)
-        if (g_shown_fbp[i] != ~0u && g_shown_fbp[i] != g_shown_fbp[0]) return true;
-    return false;
+    return g_page_changed_at != 0 && g_shown_count - g_page_changed_at < kAlternatingPictures;
 }
 
 int FieldBlendRow(u32 target_height, u32 lines, u32 top, u32 k) {
