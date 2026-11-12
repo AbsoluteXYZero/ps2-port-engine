@@ -24,10 +24,8 @@
 #include <cstdint>
 #include <deque>
 #include <cstdlib>
-#include <cstdio>
 #include <cstring>
 #include <exception>
-#include <string>
 #include <functional>
 #include <mutex>
 #include <thread>
@@ -79,22 +77,6 @@ std::vector<u64> g_step_finishes;               // GS thread: each FINISH's last
 void StepSent() {
     if (g_step && !OnVif1Worker()) g_step_sent = true;
 }
-
-// With a recording (SetGsStepFile): while it is recorded, each FINISH goes to
-// the EE when the GS thread drew it, as without --gs-step (the EE never waits
-// for the GS: the fixed places of the lag made it wait 26-58 ms, 14 pictures
-// shown late in a session's 4300 blanks), and where it went is written - the
-// EE's count of delivery points (DeliverPendingDmac, the same in a replay of
-// the same game) and how many FINISHes went there. A replay hands them over
-// at those points, waiting for the GS thread if it is behind.
-enum class StepFile { kNone, kRecord, kReplay };
-StepFile g_step_file = StepFile::kNone;
-std::FILE* g_step_record = nullptr;
-std::vector<std::pair<u64, u64>> g_step_replay;  // (delivery point, FINISHes)
-std::size_t g_step_replay_next = 0;
-u64 g_step_points = 0;                          // EE: delivery points so far
-std::atomic<u64> g_step_drawn{0};               // GS thread: FINISHes drawn
-u64 g_step_taken = 0;                           // EE: FINISHes handed over
 
 // GsReadInto's reads, kept alive while their entries are in the ring (an
 // entry holds only its index here).
@@ -405,30 +387,13 @@ void SetGsStep(bool on) {
 
 bool GsStep() { return g_step && g_feed != nullptr; }
 
-bool SetGsStepFile(const std::string& path, bool recording) {
-    if (recording) {
-        g_step_record = std::fopen(path.c_str(), "w");
-        if (g_step_record) g_step_file = StepFile::kRecord;
-        return g_step_record != nullptr;
-    }
-    std::FILE* file = std::fopen(path.c_str(), "r");
-    if (!file) return false;                     // none (an older recording): the lag
-    unsigned long long point = 0, count = 0;
-    while (std::fscanf(file, "%llu %llu", &point, &count) == 2) g_step_replay.emplace_back(point, count);
-    std::fclose(file);
-    g_step_file = StepFile::kReplay;
-    return true;
-}
-
 void GsStepFinish() {
-    g_step_drawn.fetch_add(1, std::memory_order_acq_rel);
-    if (g_step_file != StepFile::kNone) return;
     std::lock_guard<std::mutex> hold(g_step_lock);
     g_step_finishes.push_back(g_step_done.load(std::memory_order_relaxed));
 }
 
 void GsStepSliceEnd() {
-    if (!GsStep() || g_step_file != StepFile::kNone) return;
+    if (!GsStep()) return;
     if (g_step_sent) {
         u32* e = g_feed->Reserve(3);
         e[0] = Header(kFence, 0, 0);
@@ -442,38 +407,7 @@ void GsStepSliceEnd() {
 }
 
 bool GsStepFinishesDue() {
-    if (!GsStep()) return false;
-    ++g_step_points;
-    const bool replaying = g_step_file == StepFile::kReplay && g_step_replay_next < g_step_replay.size();
-    if (replaying) {
-        const auto [point, count] = g_step_replay[g_step_replay_next];
-        if (point != g_step_points) return false;
-        ++g_step_replay_next;
-        if (g_step_drawn.load(std::memory_order_acquire) < g_step_taken + count) {
-            g_feed->Wake();
-            Timed timed(Section::GsWait);
-            for (int spins = 0; g_step_drawn.load(std::memory_order_acquire) < g_step_taken + count; ++spins) {
-                g_feed->Rethrow();
-                if (spins < 4096) Pause();
-                else std::this_thread::yield();
-            }
-        }
-        g_step_taken += count;
-        return true;
-    }
-    if (g_step_file != StepFile::kNone) {
-        // Recording (or a replay past its end): what the GS thread drew, now.
-        const u64 drawn = g_step_drawn.load(std::memory_order_acquire);
-        if (drawn == g_step_taken) return false;
-        if (g_step_record) {
-            std::fprintf(g_step_record, "%llu %llu\n", (unsigned long long)g_step_points,
-                         (unsigned long long)(drawn - g_step_taken));
-            std::fflush(g_step_record);
-        }
-        g_step_taken = drawn;
-        return true;
-    }
-    if (g_step_fences.empty()) return false;
+    if (!GsStep() || g_step_fences.empty()) return false;
     // The last fence the lag has reached: everything sent up to it is drawn
     // before the EE goes on, and the FINISHes it drew (noted before it) go.
     bool reached = false;
@@ -509,7 +443,6 @@ bool GsStepEnd() {
     g_feed->Sync();
     g_step = false;
     g_step_fences.clear();
-    if (g_step_file != StepFile::kNone) return g_step_drawn.load() > g_step_taken;
     std::lock_guard<std::mutex> hold(g_step_lock);
     const bool any = !g_step_finishes.empty();
     g_step_finishes.clear();

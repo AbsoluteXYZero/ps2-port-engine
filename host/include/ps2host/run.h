@@ -250,10 +250,6 @@ bool GsThreaded();
    whether a FINISH is due now (it waits for the GS thread if behind).
    GsStepEnd: step mode off (real time begins); whether a FINISH was left. */
 void SetGsStep(bool on);
-/* --gs-step with --record-input: each FINISH as the GS thread drew it, where
-   it reached the EE written to <path> (no wait); with --replay-input: handed
-   over at those places from <path>. Without the file: the lag. */
-bool SetGsStepFile(const std::string& path, bool recording);
 bool GsStep();
 void GsStepFinish();
 void GsStepSliceEnd();
