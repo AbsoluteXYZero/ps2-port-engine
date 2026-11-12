@@ -58,7 +58,8 @@ public:
     bool PresentImageAt(std::uint64_t image, int layout, std::uint32_t width, std::uint32_t height,
                         std::uint64_t due_ns) override;
     bool PresentImageRowsAt(std::uint64_t image, int layout, std::uint32_t top, std::uint32_t width,
-                            std::uint32_t height, std::uint64_t due_ns, int blend_top) override;
+                            std::uint32_t height, std::uint64_t due_ns, int blend_top,
+                            std::uint32_t line_rows) override;
     bool Pump() override;
     void SetFullscreen(bool on) override;
     bool Fullscreen() const override;
@@ -410,12 +411,6 @@ private:
     std::mutex recent_lock_;
     bool EnsureRecent();
     void RecordRecent(VkCommandBuffer cmd, VkImage source, std::uint32_t width, std::uint32_t height, char path);
-    // PresentImageRowsAt's blend: the two fields woven, a row of each in
-    // turn, before they are halved into the picture.
-    VkImage weave_image_ = VK_NULL_HANDLE;
-    VkDeviceMemory weave_memory_ = VK_NULL_HANDLE;
-    std::uint32_t weave_width_ = 0, weave_height_ = 0;
-    bool EnsureWeave(std::uint32_t width, std::uint32_t height);
     std::uint32_t paced_width_ = 0, paced_height_ = 0;
     VkCommandPool copy_pool_ = VK_NULL_HANDLE;
     std::mutex paced_lock_;                 // ready_, taken_, stop_
@@ -1788,60 +1783,22 @@ void VulkanDisplay::DestroyPaced() {
         p = PacedPicture{};
     }
     paced_width_ = paced_height_ = 0;
-    if (weave_image_) vkDestroyImage(device_, weave_image_, nullptr);
-    if (weave_memory_) vkFreeMemory(device_, weave_memory_, nullptr);
-    weave_image_ = VK_NULL_HANDLE;
-    weave_memory_ = VK_NULL_HANDLE;
-    weave_width_ = weave_height_ = 0;
 }
 
 bool VulkanDisplay::PresentImageAt(std::uint64_t image, int layout, std::uint32_t width, std::uint32_t height,
                                    std::uint64_t due_ns) {
-    return PresentImageRowsAt(image, layout, 0, width, height, due_ns, -1);
-}
-
-bool VulkanDisplay::EnsureWeave(std::uint32_t width, std::uint32_t height) {
-    if (weave_image_ && weave_width_ == width && weave_height_ == height) return true;
-    if (weave_image_) {
-        {
-            std::lock_guard<std::mutex> hold(g_queue_lock);
-            vkDeviceWaitIdle(device_);
-        }
-        vkDestroyImage(device_, weave_image_, nullptr);
-        vkFreeMemory(device_, weave_memory_, nullptr);
-        weave_image_ = VK_NULL_HANDLE;
-        weave_memory_ = VK_NULL_HANDLE;
-    }
-    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ici.imageType = VK_IMAGE_TYPE_2D;
-    ici.format = VK_FORMAT_B8G8R8A8_UNORM;
-    ici.extent = {width, height, 1};
-    ici.mipLevels = 1;
-    ici.arrayLayers = 1;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
-    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (!Check(vkCreateImage(device_, &ici, nullptr, &weave_image_), "vkCreateImage (weave)")) return false;
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(device_, weave_image_, &req);
-    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    mai.allocationSize = req.size;
-    mai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (!Check(vkAllocateMemory(device_, &mai, nullptr, &weave_memory_), "vkAllocateMemory (weave)")) return false;
-    vkBindImageMemory(device_, weave_image_, weave_memory_, 0);
-    weave_width_ = width;
-    weave_height_ = height;
-    return true;
+    return PresentImageRowsAt(image, layout, 0, width, height, due_ns, -1, 1);
 }
 
 bool VulkanDisplay::PresentImageRowsAt(std::uint64_t image, int layout, std::uint32_t top, std::uint32_t width,
-                                       std::uint32_t height, std::uint64_t due_ns, int blend_top) {
+                                       std::uint32_t height, std::uint64_t due_ns, int blend_top,
+                                       std::uint32_t line_rows) {
     if (!width || !height || !image) return !closed_;
     if (closed_) return false;
-    const std::uint32_t shown_height = height;
+    const bool blend = blend_top >= 0;
+    // Woven: both fields' lines, twice the rows.
+    const std::uint32_t shown_height = blend ? height * 2 : height;
     if (!EnsurePaced(width, shown_height)) return false;
-    const bool blend = blend_top >= 0 && EnsureWeave(width, height * 2);
     // A picture neither waiting to be shown nor being shown - or, with all
     // of them waiting, the oldest waiting (its turn is lost: the shown
     // picture keeps no more than two frames behind). What the GPU still
@@ -1891,29 +1848,26 @@ bool VulkanDisplay::PresentImageRowsAt(std::uint64_t image, int layout, std::uin
         vkCmdBlitImage(p.copy, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p.image,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &whole, VK_FILTER_NEAREST);
     } else {
-        // Blend (as PCSX2's deinterlacer): the field shown and the other one
-        // (from row `blend_top`), averaged. Woven first - this field's row
-        // r at 2r, the other's at 2r+1 - then halved with linear filtering,
-        // which samples each picture row exactly between the two: their
-        // average. A field drawn half a line off the other no longer moves
-        // the picture up and down.
+        // Weave (as an interlaced television shows them): field line L of
+        // the upper field (the one higher in the target - the same field
+        // whichever is shown now, so the picture never swaps) at frame line
+        // 2L, the lower field's at 2L+1; a field line is `line_rows` rows.
+        // Halving the woven picture instead (PCSX2's Blend) averaged each
+        // pair of lines: half the detail - the opening movie's text soft
+        // beside PCSX2's.
+        const std::int32_t k = std::int32_t(std::max<std::uint32_t>(line_rows, 1));
+        const std::int32_t upper = std::min<std::int32_t>(std::int32_t(top), blend_top);
+        const std::int32_t lower = std::max<std::int32_t>(std::int32_t(top), blend_top);
         std::vector<VkImageBlit> rows;
-        rows.reserve(std::size_t(h) * 2);
-        for (std::int32_t r = 0; r < h; ++r) {
-            rows.push_back(region(std::int32_t(top) + r, std::int32_t(top) + r + 1, 2 * r, 2 * r + 1));
-            rows.push_back(region(blend_top + r, blend_top + r + 1, 2 * r + 1, 2 * r + 2));
+        rows.reserve(std::size_t(h / k + 1) * 2);
+        for (std::int32_t line = 0; line * k < h; ++line) {
+            const std::int32_t from = line * k;
+            const std::int32_t to = std::min(from + k, h);
+            rows.push_back(region(upper + from, upper + to, 2 * from, 2 * from + (to - from)));
+            rows.push_back(region(lower + from, lower + to, 2 * from + k, 2 * from + k + (to - from)));
         }
-        Barrier(p.copy, weave_image_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT);
-        vkCmdBlitImage(p.copy, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, weave_image_,
+        vkCmdBlitImage(p.copy, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p.image,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, std::uint32_t(rows.size()), rows.data(), VK_FILTER_NEAREST);
-        Barrier(p.copy, weave_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT);
-        const VkImageBlit halve = region(0, 2 * h, 0, h);
-        vkCmdBlitImage(p.copy, weave_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p.image,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &halve, VK_FILTER_LINEAR);
     }
     Barrier(p.copy, p.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -1921,7 +1875,7 @@ bool VulkanDisplay::PresentImageRowsAt(std::uint64_t image, int layout, std::uin
     Barrier(p.copy, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, kept, VK_ACCESS_TRANSFER_READ_BIT,
             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-    RecordRecent(p.copy, p.image, width, height, 'p');          // into the ring of the last pictures shown
+    RecordRecent(p.copy, p.image, width, shown_height, 'p');    // into the ring of the last pictures shown
     // PS2HOST_SHOWN_DUMP=<folder>: each picture as it goes to the window,
     // after this copy, saved as shown_<n>.bmp - to check what the player
     // sees rather than what local memory holds. Slow (it waits for the GPU).

@@ -2207,18 +2207,30 @@ void Rescale(Bridge& b, u32 scale) {
    and down every frame (measured on the opening movie, in the pictures the
    window was given: consecutive ones 0.44 to 0.50 of a field line apart,
    alternating). Moving one field half a line down cut that only to about
-   0.27 (tried and dropped). Each picture shown is the two fields blended,
-   as PCSX2's Blend deinterlacer does: still, a little soft in motion.
+   0.27 (tried and dropped). The two fields blended (PCSX2's Blend
+   deinterlacer) stopped the shake, but halved the lines: the opening
+   movie's text soft and jagged beside PCSX2's. Each picture shown is now
+   the two fields woven (PresentImageRowsAt), as a television shows them:
+   all 448 lines.
    PS2HOST_FIELD_BLEND=0 shows each field as it is.
    Returns the row (at the internal resolution) where the other field
    starts, for PresentImageRowsAt; -1 for no blend. */
-/* The pages the last two pictures showed (PresentGpuPicture): the game
-   alternating two fields while they differ. */
-u32 g_shown_fbp[2] = {~0u, ~0u};
+/* The pages the last eight pictures showed (PresentGpuPicture): the game
+   alternating two fields while they are not all one. Two were too few: the
+   opening movie (30 pictures a second) shows a field twice in a row at
+   times, and every such picture went out with half its lines. */
+constexpr int kShownKept = 8;
+u32 g_shown_fbp[kShownKept] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
 
 void NoteShown(u32 fbp) {
-    g_shown_fbp[1] = g_shown_fbp[0];
+    for (int i = kShownKept - 1; i > 0; --i) g_shown_fbp[i] = g_shown_fbp[i - 1];
     g_shown_fbp[0] = fbp;
+}
+
+bool FieldsAlternating() {
+    for (int i = 1; i < kShownKept; ++i)
+        if (g_shown_fbp[i] != ~0u && g_shown_fbp[i] != g_shown_fbp[0]) return true;
+    return false;
 }
 
 int FieldBlendRow(u32 target_height, u32 lines, u32 top, u32 k) {
@@ -2232,7 +2244,7 @@ int FieldBlendRow(u32 target_height, u32 lines, u32 top, u32 k) {
     // frame after frame (Dirge of Cerberus after a movie), the other field's
     // rows are its - the title's textures loaded there - and blending them
     // in showed colored garbage.
-    if (g_shown_fbp[0] == g_shown_fbp[1]) return -1;
+    if (!FieldsAlternating()) return -1;
     if (top != 0 && top != lines) return -1;
     const u32 other = top == 0 ? lines : 0;
     return int(other * k);
@@ -2265,7 +2277,7 @@ bool PresentFromInside(ps2gpu::Display& display, u32 fbp, u32 fbw, u32 psm, u64 
         const u32 k = g_bridge->renderer->Scale();
         if ((top + lines) * k > h) continue;
         const int blend_row = FieldBlendRow(o.height, lines, top, k);
-        return display.PresentImageRowsAt(image, layout, top * k, std::min(w, 640u * k), lines * k, due_ns, blend_row);
+        return display.PresentImageRowsAt(image, layout, top * k, std::min(w, 640u * k), lines * k, due_ns, blend_row, k);
     }
     return false;
 }
@@ -2373,7 +2385,7 @@ void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
             // The upper field of two, blended with the lower (FieldBlendRow).
             const int blend_row = FieldBlendRow(found->second.height, lines, 0, k);
             if (due_ns && blend_row >= 0 && (lines * 2) * k <= h &&
-                display.PresentImageRowsAt(image, layout, 0, std::min(w, 640u * k), lines * k, due_ns, blend_row)) {
+                display.PresentImageRowsAt(image, layout, 0, std::min(w, 640u * k), lines * k, due_ns, blend_row, k)) {
                 flight::Event('Y', 2, fbp | (w << 16));             // the target, a field blended
                 return;
             }

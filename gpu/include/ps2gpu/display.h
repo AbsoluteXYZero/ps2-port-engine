@@ -53,12 +53,16 @@ public:
     /* PresentImageAt for the width x height rows from row `top` down: a
        picture shown from the middle of a target (a game that draws two
        half-height frames into one target and shows each in turn). With
-       `blend_top` a row (not -1), the picture is the average of these rows
-       and as many from that row: the two fields of an interlaced picture
-       blended, so one drawn half a line off the other does not move the
-       picture. False when a display cannot, for any `top` but 0 or a blend. */
+       `blend_top` a row (not -1), the picture is these rows and as many from
+       that row woven, as an interlaced television shows the two fields: a
+       field line (`line_rows` rows at the internal resolution) of the upper
+       field, then one of the lower, twice `height` rows in all - the whole
+       picture's lines, and none moving up and down. False when a display
+       cannot, for any `top` but 0 or a blend. */
     virtual bool PresentImageRowsAt(std::uint64_t image, int layout, std::uint32_t top, std::uint32_t width,
-                                    std::uint32_t height, std::uint64_t due_ns, int blend_top) {
+                                    std::uint32_t height, std::uint64_t due_ns, int blend_top,
+                                    std::uint32_t line_rows = 1) {
+        (void)line_rows;
         if (top != 0 || blend_top >= 0) return false;
         return PresentImageAt(image, layout, width, height, due_ns);
     }
