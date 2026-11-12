@@ -538,6 +538,15 @@ bool VulkanDisplay::Init(const char* title, int width, int height) {
         error_ = std::string("SDL_CreateWindow: ") + SDL_GetError();
         return false;
     }
+    // Not taking the focus still opens a window on top of the others: put it
+    // under them (background), or make sure it is minimized.
+    if (start_mode == "minimized" || start_mode == "background") {
+        HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window_),
+                                                             SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+        if (hwnd && start_mode == "background")
+            SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+        if (hwnd && start_mode == "minimized" && !IsIconic(hwnd)) ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+    }
 
     // The instance, with the extensions SDL needs for its surface.
     Uint32 count = 0;
