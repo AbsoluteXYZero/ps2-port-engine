@@ -248,11 +248,24 @@ private:
     VkDevice device_ = VK_NULL_HANDLE;
     std::uint32_t family_ = 0;
     VkQueue queue_ = VK_NULL_HANDLE;
+    // The window's presents on a queue of their own where the family has
+    // two (else queue_): with vsync, the driver held the queue a present went
+    // to until the screen took it, and the GS renderer's work queued behind
+    // it - its 8 command buffers all in flight, the GS thread and the EE
+    // waiting (a replay, real time: 4.0-10.5 s waiting for a free one; 0.2 s
+    // with vsync off) and the sound running dry. Each present waits, on the
+    // GPU, for everything handed to queue_ before it (handoffs_).
+    VkQueue present_queue_ = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkFormat format_ = VK_FORMAT_UNDEFINED;
     VkExtent2D extent_{};
     std::vector<VkImage> images_;
     std::vector<VkSemaphore> rendered_;     // one per swapchain image
+    VkSemaphore handoffs_[3] = {};          // queue_'s work so far, for a present (kInFlight)
+    /* Before a submission to present_queue_: an empty submission to queue_
+       that signals the slot's handoff semaphore, for it to wait on (none
+       when the two are one queue). Holds g_queue_lock. */
+    VkSemaphore Handoff();
     VkCommandPool pool_ = VK_NULL_HANDLE;
     // Presents in flight: each its command buffer, acquire semaphore and
     // fence, so a present waits for the one three before it, not the last
@@ -570,11 +583,21 @@ bool VulkanDisplay::Init(const char* title, int width, int height) {
                   VK_API_VERSION_PATCH(p.apiVersion), p.driverVersion);
     describe_ = text;
 
-    const float priority = 1.0f;
+    // Two queues where the family has them: the GS renderer's (and the
+    // pictures copied for the window), and the presents' (present_queue_).
+    std::uint32_t family_queues = 1;
+    {
+        std::uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(gpu_, &count, nullptr);
+        std::vector<VkQueueFamilyProperties> props(count);
+        vkGetPhysicalDeviceQueueFamilyProperties(gpu_, &count, props.data());
+        if (family_ < count) family_queues = std::min(props[family_].queueCount, 2u);
+    }
+    const float priorities[2] = {1.0f, 1.0f};
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qci.queueFamilyIndex = family_;
-    qci.queueCount = 1;
-    qci.pQueuePriorities = &priority;
+    qci.queueCount = family_queues;
+    qci.pQueuePriorities = priorities;
     const char* device_extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     // What the GS renderer needs, for when it draws on this device
     // (SharedGpu): dynamic rendering, and dual-source blending if there is any.
@@ -598,6 +621,8 @@ bool VulkanDisplay::Init(const char* title, int width, int height) {
     if (!Check(vkCreateDevice(gpu_, &dci, nullptr, &device_), "vkCreateDevice")) return false;
     // Device functions stay the loader's: see gpu.cpp.
     vkGetDeviceQueue(device_, family_, 0, &queue_);
+    present_queue_ = queue_;
+    if (family_queues > 1) vkGetDeviceQueue(device_, family_, 1, &present_queue_);
 
     VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -613,6 +638,7 @@ bool VulkanDisplay::Init(const char* title, int width, int height) {
     fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
     for (int i = 0; i < kInFlight; ++i) {
         if (!Check(vkCreateSemaphore(device_, &sci, nullptr, &acquireds_[i]), "vkCreateSemaphore")) return false;
+        if (!Check(vkCreateSemaphore(device_, &sci, nullptr, &handoffs_[i]), "vkCreateSemaphore")) return false;
         if (!Check(vkCreateFence(device_, &fci, nullptr, &fences_[i]), "vkCreateFence")) return false;
         VkFenceCreateInfo unsignalled{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         if (!Check(vkCreateFence(device_, &unsignalled, nullptr, &acquire_fences_[i]), "vkCreateFence")) return false;
@@ -842,7 +868,18 @@ void VulkanDisplay::ReleaseHeld() {
     submit.pWaitSemaphores = &acquired_;
     submit.pWaitDstStageMask = &wait_stage;
     std::lock_guard<std::mutex> hold(g_queue_lock);
-    Check(vkQueueSubmit(queue_, 1, &submit, fence_), "vkQueueSubmit (a held present let go)");
+    Check(vkQueueSubmit(present_queue_, 1, &submit, fence_), "vkQueueSubmit (a held present let go)");
+}
+
+VkSemaphore VulkanDisplay::Handoff() {
+    if (present_queue_ == queue_) return VK_NULL_HANDLE;
+    VkSemaphore handoff = handoffs_[slot_];
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.signalSemaphoreCount = 1;
+    submit.pSignalSemaphores = &handoff;
+    if (!Check(vkQueueSubmit(queue_, 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit (a present's handoff)"))
+        return VK_NULL_HANDLE;
+    return handoff;
 }
 
 void VulkanDisplay::DrawOverlay(VkImage target) {
@@ -2270,11 +2307,14 @@ void VulkanDisplay::PresentLoop() {
 
 bool VulkanDisplay::Submit(std::uint32_t index) {
     vkEndCommandBuffer(cmd_);
-    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    // The swapchain image, and (with a present queue of its own) all that
+    // was handed to the renderer's queue before: the picture copied from it.
+    const VkPipelineStageFlags wait_stages[2] = {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT};
+    VkSemaphore waits[2] = {acquired_, VK_NULL_HANDLE};
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.waitSemaphoreCount = 1;
-    submit.pWaitSemaphores = &acquired_;
-    submit.pWaitDstStageMask = &wait_stage;
+    submit.pWaitSemaphores = waits;
+    submit.pWaitDstStageMask = wait_stages;
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &cmd_;
     submit.signalSemaphoreCount = 1;
@@ -2288,8 +2328,10 @@ bool VulkanDisplay::Submit(std::uint32_t index) {
     VkResult r;
     {
         std::lock_guard<std::mutex> hold(g_queue_lock);
-        if (!Check(vkQueueSubmit(queue_, 1, &submit, fence_), "vkQueueSubmit")) return false;
-        r = vkQueuePresentKHR(queue_, &present);
+        waits[1] = Handoff();
+        if (waits[1]) submit.waitSemaphoreCount = 2;
+        if (!Check(vkQueueSubmit(present_queue_, 1, &submit, fence_), "vkQueueSubmit")) return false;
+        r = vkQueuePresentKHR(present_queue_, &present);
     }
     {
         const auto now = std::chrono::steady_clock::now();
@@ -2823,6 +2865,7 @@ VulkanDisplay::~VulkanDisplay() {
             if (fences_[i]) vkDestroyFence(device_, fences_[i], nullptr);
             if (acquire_fences_[i]) vkDestroyFence(device_, acquire_fences_[i], nullptr);
             if (acquireds_[i]) vkDestroySemaphore(device_, acquireds_[i], nullptr);
+            if (handoffs_[i]) vkDestroySemaphore(device_, handoffs_[i], nullptr);
         }
         if (pool_) vkDestroyCommandPool(device_, pool_, nullptr);
         vkDestroyDevice(device_, nullptr);
