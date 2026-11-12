@@ -179,6 +179,16 @@ std::uint64_t g_barriers = 0, g_transitions = 0, g_dispatches = 0, g_draws = 0, 
 // another depth buffer; anything else recorded (VulkanGpu::end_pass).
 enum PassEnd { kEndDate, kEndFeedback, kEndSource, kEndTarget, kEndDepth, kEndOther, kEndWhys };
 std::uint64_t g_pass_ends[kEndWhys] = {};
+// The passes ended by another target, by which two (RendererCounters): each
+// side as its frame buffer's base, format and size in GS pixels - the same
+// base and format on both sides is one buffer made again as a new image.
+struct TargetSide {
+    std::uint32_t fbp = 0, psm = 0, width = 0, height = 0;
+    bool operator<(const TargetSide& o) const {
+        return std::tie(fbp, psm, width, height) < std::tie(o.fbp, o.psm, o.width, o.height);
+    }
+};
+std::map<std::pair<TargetSide, TargetSide>, std::uint64_t> g_target_switches;
 
 void Transition(VkCommandBuffer cmd, Image& t, VkImageLayout to, VkAccessFlags dst_access,
                 VkPipelineStageFlags dst_stage) {
@@ -572,6 +582,7 @@ private:
     std::uint32_t ScaleOf(std::uint32_t width) const { return width <= 320 || width >= 1024 ? 1u : scale_; }
     Image* open_target_ = nullptr;
     Image* open_depth_ = nullptr;
+    TargetSide open_side_;                  // the open pass's frame buffer (g_target_switches)
     void EndPass(VkCommandBuffer cmd, PassEnd why = kEndOther) {
         if (!open_target_) return;
         ++g_pass_ends[why];
@@ -3027,6 +3038,11 @@ void VulkanGsRenderer::Flush() {
             // needing one, or drawing elsewhere, ends the open pass first.
             const bool outside = state_.date || copy_first ||
                                  (source && source->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            const TargetSide this_side{state_.fbp, state_.psm, t->width, t->height};
+            // Counted only when RendererCounters reads and clears them (PS2HOST_GPU_COUNT).
+            static const bool count_switches = std::getenv("PS2HOST_GPU_COUNT") != nullptr;
+            if (count_switches && open_target_ && open_target_ != t && !outside && !state_.date && !copy_first)
+                ++g_target_switches[{open_side_, this_side}];
             if (outside || open_target_ != t || open_depth_ != depth)
                 EndPass(cmd, state_.date ? kEndDate : copy_first ? kEndFeedback : outside ? kEndSource
                              : open_target_ != t ? kEndTarget : kEndDepth);
@@ -3089,6 +3105,7 @@ void VulkanGsRenderer::Flush() {
             vkCmdBeginRendering(cmd, &ri);
             open_target_ = t;
             open_depth_ = depth;
+            open_side_ = this_side;
             }
             // ZTST: NEVER, ALWAYS, GEQUAL, GREATER - the larger Z is nearer.
             static const VkCompareOp kCompare[4] = {VK_COMPARE_OP_NEVER, VK_COMPARE_OP_ALWAYS,
@@ -3467,7 +3484,23 @@ std::string RendererCounters() {
                   (unsigned long long)(g_pass_ends[2] - last_ends[2]), (unsigned long long)(g_pass_ends[3] - last_ends[3]),
                   (unsigned long long)(g_pass_ends[4] - last_ends[4]), (unsigned long long)(g_pass_ends[5] - last_ends[5]));
     for (int i = 0; i < kEndWhys; ++i) last_ends[i] = g_pass_ends[i];
-    return std::string(text) + ends;
+    // The target switches since the last call, most first.
+    std::vector<std::pair<std::uint64_t, std::pair<TargetSide, TargetSide>>> switches;
+    for (const auto& [sides, n] : g_target_switches) switches.push_back({n, sides});
+    g_target_switches.clear();
+    std::sort(switches.rbegin(), switches.rend());
+    std::string list = "; target switches (base psm WxH -> base psm WxH):";
+    for (std::size_t i = 0; i < switches.size() && i < 6; ++i) {
+        const TargetSide& a = switches[i].second.first;
+        const TargetSide& b = switches[i].second.second;
+        char one[120];
+        std::snprintf(one, sizeof one, " %llu x %X %X %ux%u -> %X %X %ux%u%s", (unsigned long long)switches[i].first,
+                      a.fbp, a.psm, a.width, a.height, b.fbp, b.psm, b.width, b.height,
+                      (a.fbp == b.fbp && a.psm == b.psm) ? " (same buffer)" : "");
+        list += one;
+        if (i + 1 < switches.size() && i < 5) list += ",";
+    }
+    return std::string(text) + ends + list;
 }
 
 std::string SubmitStats() {

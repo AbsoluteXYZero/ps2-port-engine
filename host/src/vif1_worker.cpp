@@ -24,6 +24,7 @@
  * runs stay the same run.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -36,6 +37,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "ps2host/profile.h"
 #include "ps2host/timeline.h"
@@ -212,26 +214,52 @@ void Vif1RunFrame(std::function<void()> command) {
 
 namespace {
 
-// PS2HOST_JOIN_LOG: the EE's waits for the worker by what waited (a memory
-// read or write by its address), at exit - where to look when --frame-times
-// shows the EE waiting.
+// The EE's waits for the worker by what waited (a memory read or write by
+// its address), always counted, in the host report (JoinReport) - where to
+// look when --frame-times shows the EE waiting. (It was printed at exit
+// under PS2HOST_JOIN_LOG; the port ends with TerminateProcess, which skips
+// atexit, so it never printed.)
+struct JoinCounts {
+    u64 joins = 0, us = 0;
+    u64 by_length[4] = {};          // under 100 us, under 1 ms, under 5 ms, longer
+};
 std::mutex g_join_log_mutex;
-std::map<std::pair<std::string, u32>, std::pair<u64, u64>> g_join_log;     // joins, microseconds
+std::map<std::pair<const char*, u32>, JoinCounts> g_join_log;   // why: a string literal
 
 void LogJoin(const char* why, u32 address, u64 us) {
     std::lock_guard<std::mutex> lock(g_join_log_mutex);
-    if (g_join_log.empty())
-        std::atexit([] {
-            for (const auto& [key, joins] : g_join_log)
-                std::fprintf(stderr, "[join] %s %08X: %llu joins, %llu us\n", key.first.c_str(), unsigned(key.second),
-                             (unsigned long long)joins.first, (unsigned long long)joins.second);
-        });
-    auto& joins = g_join_log[{why ? why : "?", address}];
-    ++joins.first;
-    joins.second += us;
+    JoinCounts& joins = g_join_log[{why ? why : "?", address}];
+    ++joins.joins;
+    joins.us += us;
+    int bucket = 3;
+    if (us < 100) bucket = 0;
+    else if (us < 1000) bucket = 1;
+    else if (us < 5000) bucket = 2;
+    ++joins.by_length[bucket];
 }
 
 }  // namespace
+
+std::string JoinReport() {
+    std::lock_guard<std::mutex> lock(g_join_log_mutex);
+    std::vector<std::pair<u64, std::pair<const char*, u32>>> ranked;
+    for (const auto& [key, joins] : g_join_log) ranked.push_back({joins.us, key});
+    std::sort(ranked.rbegin(), ranked.rend());
+    std::string out = "EE waits for VIF1's worker (by what waited, most time first; "
+                      "count under 100 us / 1 ms / 5 ms / longer):\n";
+    if (ranked.empty()) out += "  (none)\n";
+    char line[200];
+    for (std::size_t i = 0; i < ranked.size() && i < 12; ++i) {
+        const JoinCounts& joins = g_join_log[ranked[i].second];
+        std::snprintf(line, sizeof line, "  %-12s %08X  %8llu joins  %8.1f ms  (%llu / %llu / %llu / %llu)\n",
+                      ranked[i].second.first, unsigned(ranked[i].second.second),
+                      (unsigned long long)joins.joins, double(joins.us) / 1000.0,
+                      (unsigned long long)joins.by_length[0], (unsigned long long)joins.by_length[1],
+                      (unsigned long long)joins.by_length[2], (unsigned long long)joins.by_length[3]);
+        out += line;
+    }
+    return out;
+}
 
 void JoinVif1(const char* why, u32 address) {
     if (!g_worker || t_on_worker) return;
@@ -246,8 +274,7 @@ void JoinVif1(const char* why, u32 address) {
         const u64 us = u64(std::chrono::duration_cast<std::chrono::microseconds>(
                                std::chrono::steady_clock::now() - began).count());
         g_join_us += us;
-        static const bool log = std::getenv("PS2HOST_JOIN_LOG") != nullptr;
-        if (log) LogJoin(why, address, us);
+        LogJoin(why, address, us);
     }
     Rethrow(w);
 }

@@ -70,7 +70,74 @@ public:
 
     // ---- handed over
 
+    /* Held draws. A game that switches between two targets for each object
+       ends a rendering pass at every switch: Dirge of Cerberus draws a
+       shadow's silhouette into a 16-bit buffer between the frame buffer's
+       triangles, about 2,400 passes a frame, the recording thread too slow
+       for 60 pictures a second. So an untextured draw into another target
+       than the last one drawn is held, and the draws of other targets go on
+       past it, until something could see the difference:
+       - a draw into the held target, or one that samples it as a texture;
+       - any other call (a texture or CLUT made from GS memory, a transfer,
+         a read, the frame's end): Op and Drain release the held draws first.
+       Held: no texture, no destination alpha test, no alpha test that can
+       fail, no depth test or depth write - it reads and writes its own
+       target's colour alone. Each target's own draws stay in their order.
+       PS2HOST_GPU_HOLD=0: none held. */
     void DrawTriangles(const GsDrawState& state, const GsVertex* vertices, std::size_t count) override {
+        const std::uint64_t key = TargetKey(state.fbp, state.fbw, state.psm);
+        if (MayHold(state, key)) {
+            if (held_.empty()) held_key_ = key;
+            held_.push_back(HeldDraw{state, std::vector<GsVertex>(vertices, vertices + count)});
+            held_vertices_ += count;
+            if (held_vertices_ >= kHeldVertices) ReleaseHeld();
+            return;
+        }
+        if (!held_.empty() && !MayPass(state, key)) ReleaseHeld();
+        Emit(state, vertices, count);
+    }
+
+private:
+    struct HeldDraw {
+        GsDrawState state;
+        std::vector<GsVertex> vertices;
+    };
+    static constexpr std::size_t kHeldVertices = 1 << 16;     // released at this many, whatever comes
+
+    bool MayHold(const GsDrawState& state, std::uint64_t key) const {
+        static const bool on = !(std::getenv("PS2HOST_GPU_HOLD") && std::getenv("PS2HOST_GPU_HOLD")[0] == '0');
+        if (!on || releasing_) return false;
+        if (key == last_drawn_key_) return false;                  // the open pass's own target
+        if (!held_.empty() && key != held_key_) return false;      // one held target at a time
+        if (state.textured || state.date) return false;
+        if (state.alpha_test && state.atst != 1) return false;     // ATST 1: ALWAYS
+        if (state.depth) return false;
+        return true;
+    }
+    bool MayPass(const GsDrawState& state, std::uint64_t key) const {
+        if (key == held_key_) return false;
+        if (state.textured && state.texture_target &&
+            TargetKey(state.tex_fbp, state.tex_fbw, state.tex_target_psm) == held_key_)
+            return false;
+        return true;
+    }
+    void ReleaseHeld() {
+        if (held_.empty() || releasing_) return;
+        releasing_ = true;
+        std::vector<HeldDraw> draws;
+        draws.swap(held_);
+        held_vertices_ = 0;
+        for (const HeldDraw& d : draws) Emit(d.state, d.vertices.data(), d.vertices.size());
+        releasing_ = false;
+    }
+    std::vector<HeldDraw> held_;
+    std::uint64_t held_key_ = 0;
+    std::size_t held_vertices_ = 0;
+    bool releasing_ = false;
+    std::uint64_t last_drawn_key_ = ~std::uint64_t(0);     // the target of the last draw recorded
+
+    void Emit(const GsDrawState& state, const GsVertex* vertices, std::size_t count) {
+        last_drawn_key_ = TargetKey(state.fbp, state.fbw, state.psm);
         const std::uint32_t n = std::uint32_t(count);
         // The images its batch makes (VulkanGsRenderer::Flush): its target,
         // and its depth buffer as large as the target was made.
@@ -104,10 +171,15 @@ public:
         Put(vertices, n * sizeof(GsVertex));
         End();
     }
+public:
     /* The last state again (the bridge's fast path): its 200 bytes not
        compared - 4.5% of the GS thread in splitscreen - where `gouraud`, the
-       one field that path changes, is the last one's too. */
+       one field that path changes, is the last one's too. With draws held,
+       or one that may be, the whole way (the last state recorded is not
+       then the bridge's last). */
     void DrawTrianglesAgain(const GsDrawState& state, const GsVertex* vertices, std::size_t count) override {
+        if (!held_.empty() || MayHold(state, TargetKey(state.fbp, state.fbw, state.psm)))
+            return DrawTriangles(state, vertices, count);
         if (!has_last_ || state.gouraud != last_.gouraud) return DrawTriangles(state, vertices, count);
         const std::uint32_t n = std::uint32_t(count);
         Op(kDrawSame, sizeof n + n * sizeof(GsVertex));
@@ -136,6 +208,7 @@ public:
     // made in turn; the renderer's own answer counted when it differs.
     bool TargetToMemory(std::uint32_t fbp, std::uint32_t fbw, std::uint32_t psm, std::uint32_t cols,
                         std::uint32_t rows, std::uint32_t first_row, std::uint32_t first_col) override {
+        ReleaseHeld();          // (their targets made before `known` is asked)
         const std::uint32_t known = targets_.count(TargetKey(fbp, fbw, psm)) ? 1 : 0;
         const std::uint32_t a[8] = {fbp, fbw, psm, cols, rows, first_row, known, first_col};
         Op(kTargetToMemory, sizeof a);
@@ -146,6 +219,7 @@ public:
     bool DepthToMemory(std::uint32_t zbp, std::uint32_t width, std::uint32_t height, std::uint32_t fbw,
                        std::uint32_t zpsm, std::uint32_t cols, std::uint32_t rows, std::uint32_t first_row,
                        std::uint32_t first_col) override {
+        ReleaseHeld();
         const std::uint32_t known = depths_.count(DepthKey(zbp, width, height)) ? 1 : 0;
         const std::uint32_t a[10] = {zbp, width, height, fbw, zpsm, cols, rows, first_row, known, first_col};
         Op(kDepthToMemory, sizeof a);
@@ -392,8 +466,10 @@ private:
     static constexpr std::size_t kChunk = 64 * 1024;
     static constexpr std::size_t kAhead = 32;           // chunks queued at most
 
-    // A record: its operation and its payload's size, then the payload.
+    // A record: its operation and its payload's size, then the payload. Any
+    // record but a draw's releases the held draws first (DrawTriangles).
     void Op(std::uint32_t op, std::size_t size) {
+        if (op != kDraw && op != kDrawSame && !held_.empty()) ReleaseHeld();
         const std::uint32_t head[2] = {op, std::uint32_t(size)};
         Put(head, sizeof head);
     }
@@ -433,6 +509,10 @@ private:
     // Everything handed over, made: the renderer's thread idle after it.
     void Drain(int why = kWhys - 1) const {
         ++drains_[why];
+        // An answer waits for everything drawn so far, the held draws too.
+        // (Drain is const for the queries; releasing records them, which
+        // changes no answer a query gives - the images are made either way.)
+        const_cast<ThreadedGsRenderer*>(this)->ReleaseHeld();
         Submit();
         std::unique_lock<std::mutex> hold(lock_);
         drained_.wait(hold, [this] { return full_.empty() && !busy_; });

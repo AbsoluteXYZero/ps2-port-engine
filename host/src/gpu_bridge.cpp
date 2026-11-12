@@ -1302,6 +1302,9 @@ void WriteBmp(const std::string& path, const std::vector<u32>& rgba, u32 stride,
 
 /* PS2HOST_GPU_DUMP_FRAME: the target drawing just left, as it stands. */
 void DumpPass(Bridge& s, const std::tuple<u32, u32, u32>& target) {
+    // PS2HOST_GPU_DUMP_DIR=none: the passes' lines alone (gameplay has
+    // thousands of passes a frame - a picture each was gigabytes).
+    if (s.dump_passes == "none") return;
     const auto [fbp, fbw, psm] = target;
     std::vector<u32> pixels;
     u32 w = 0, h = 0;
@@ -1801,6 +1804,36 @@ void OnDraw(const gs::Gs::DrawCall& call) {
     state.textured = (call.prim >> 4) & 1;
     state.sprite = type == 6 && s.renderer->Scale() > 1;     // (at 1x it would only split batches)
     state.sprite_prim = type == 6;
+    // PS2HOST_GPU_DUMP_DRAWS=1 with PS2HOST_GPU_DUMP_FRAME: a line a draw in
+    // that frame - its target, vertices (bounds, first colour, a hash of them
+    // all), scissor and, textured, its texels' bounds: to see whether draws
+    // repeat what the one before drew.
+    static const bool dump_draws = std::getenv("PS2HOST_GPU_DUMP_DRAWS") != nullptr;
+    if (dump_draws && s.primary && s.Dumping() && call.count) {
+        float x0 = call.vertices[0].x, x1 = x0, y0 = call.vertices[0].y, y1 = y0;
+        u32 u0 = call.vertices[0].u, u1 = u0, v0 = call.vertices[0].v, v1 = v0;
+        u64 hash = 1469598103934665603ull;
+        for (u32 i = 0; i < call.count; ++i) {
+            const gs::Vertex& vx = call.vertices[i];
+            x0 = std::min(x0, vx.x);
+            x1 = std::max(x1, vx.x);
+            y0 = std::min(y0, vx.y);
+            y1 = std::max(y1, vx.y);
+            u0 = std::min(u0, vx.u);
+            u1 = std::max(u1, vx.u);
+            v0 = std::min(v0, vx.v);
+            v1 = std::max(v1, vx.v);
+            const unsigned char* bytes = reinterpret_cast<const unsigned char*>(&vx);
+            for (std::size_t b = 0; b < sizeof vx; ++b) hash = (hash ^ bytes[b]) * 1099511628211ull;
+        }
+        const gs::Vertex& first = call.vertices[0];
+        std::fprintf(stderr, "[gpu-draw] fb %X/%02X prim %llX n %u xy %.0f,%.0f-%.0f,%.0f rgba %02X%02X%02X%02X "
+                             "uv %u,%u-%u,%u scissor %llX hash %016llX tex0 %llX\n",
+                     unsigned(state.fbp), unsigned(state.psm), static_cast<unsigned long long>(call.prim),
+                     unsigned(call.count), x0, y0, x1, y1, first.r, first.g, first.b, first.a, u0 / 16, v0 / 16,
+                     u1 / 16, v1 / 16, static_cast<unsigned long long>(c.scissor),
+                     static_cast<unsigned long long>(hash), static_cast<unsigned long long>(c.tex0));
+    }
     if (s.primary && s.Dumping()) {
         const auto key = std::make_tuple(state.fbp, state.fbw, state.psm);
         if (key != s.last_target) {

@@ -648,6 +648,7 @@ void Report(const Options& options, const std::string& outcome) {
     registers("device registers read", GuestMemory().RegisterCounts(false));
     registers("device registers written", GuestMemory().RegisterCounts(true));
     std::printf("%s", SlowPathReport().c_str());
+    std::printf("%s", JoinReport().c_str());
     for (const auto& [run, source] : stats.discovered)
         std::printf("discovered: code at %s is a copy of %s\n", Hex(run).c_str(), Hex(source).c_str());
     if (!options.discover_path.empty()) {

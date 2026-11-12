@@ -336,6 +336,9 @@ void Vif1Run(std::function<void()> command);
 void Vif1RunFrame(std::function<void()> command);
 /* `why` and `address` name the wait for PS2HOST_JOIN_LOG. */
 void JoinVif1(const char* why = nullptr, u32 address = 0);
+/* The EE's waits for VIF1's worker in this run, by what waited, for the host
+   report (vif1_worker.cpp). */
+std::string JoinReport();
 /* GIF_STAT read while the worker has work (memory.cpp): what it will hold
    once the worker has run what is queued, as the EE can tell (devices.cpp),
    checked on the worker in turn; false when it cannot tell, and the read
