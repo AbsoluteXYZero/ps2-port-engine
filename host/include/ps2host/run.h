@@ -242,6 +242,21 @@ struct GsLateRead {
 void GsReadInto(std::shared_ptr<GsLateRead> read);
 /* Whether the GS has a thread of its own now. */
 bool GsThreaded();
+/* --gs-step: the GS thread's FINISH handed to the EE at a fixed place in its
+   run (a fixed number of slices after the slice that sent its work), so a
+   virtual-time run repeats with the GS on its own thread. GsStepFinish: on
+   the GS thread, a FINISH drawn. GsStepSliceEnd: the EE, at each virtual
+   slice's end. GsStepFinishesDue: the EE, where it delivers interrupts -
+   whether a FINISH is due now (it waits for the GS thread if behind).
+   GsStepEnd: step mode off (real time begins); whether a FINISH was left. */
+void SetGsStep(bool on);
+bool GsStep();
+void GsStepFinish();
+void GsStepSliceEnd();
+bool GsStepFinishesDue();
+bool GsStepEnd();
+/* A FINISH given to the EE: CSR's bit, the GS interrupt unless IMR masks it. */
+void DeliverGsFinish();
 /* The end of frame N, in the GS's stream: the handler (the GPU bridge's, when
    the GPU draws: hand the frame to the GPU, show its picture) runs on the GS
    thread once the frame's packets are taken, so the EE need not wait for

@@ -541,6 +541,12 @@ u64 g_frames_from = 0;
 
 bool TakeGsFinishHeld() { return g_gs_finish_held.exchange(false); }
 
+void DeliverGsFinish() {
+    g_gs_finish = true;
+    if (!(GsImr() & (1u << 9))) RaiseIntc(0);
+    else g_gs_finish_held = true;
+}
+
 void SetFrameDumps(const std::string& dir, int every, int limit, u64 from) {
     g_frames_dir = dir;
     g_frames_every = every > 0 ? every : 1;
@@ -1060,6 +1066,7 @@ void InstallDevices() {
     // 1 to CSR bit 1; the GS interrupt (INTC 0) unless IMR masks it (bit 9).
     gs::TheGs().on_finish = [] {
         flight::Event('G');
+        if (GsStep()) return GsStepFinish();         // handed over at a fixed place (DeliverGsFinish)
         g_gs_finish = true;
         if (!(GsImr() & (1u << 9))) PostIntc(0);
         else g_gs_finish_held = true;            // raised when IMR lets it (GsPutIMR)

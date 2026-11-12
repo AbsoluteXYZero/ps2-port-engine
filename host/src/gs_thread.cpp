@@ -55,7 +55,28 @@ constexpr u32 kRing = 1u << 22;                 // words (16 MB)
 constexpr u32 kWakeWords = 4096;
 constexpr int kLookMs = 1;
 constexpr u32 kMaxRun = kRing / 8;              // the longest run of words one entry carries
-enum : u32 { kQword = 1, kWord = 2, kWords = 3, kPrivileged = 4, kWrap = 5, kFrame = 6, kReadBack = 7 };
+enum : u32 { kQword = 1, kWord = 2, kWords = 3, kPrivileged = 4, kWrap = 5, kFrame = 6, kReadBack = 7, kFence = 8 };
+
+// --gs-step (run.h: SetGsStep): the GS thread's FINISH given to the EE at a
+// fixed place in the EE's run, not when the PC's timing lets it. Each EE
+// slice that sent the GS anything ends with a fence in the ring (its number);
+// a FINISH is noted with the last fence the GS thread passed, and handed
+// over kStepLag slices after the slice that sent its work - the EE waits
+// there only if the GS thread is still behind. The same presses then give
+// the same game, with the GS drawing beside the EE (--gs-inline: 80% of
+// full speed through DoC's gameplay, recorded sessions).
+bool g_step = false;
+u64 g_step_lag = 2;
+u64 g_step_epoch = 0;                           // EE: slices ended
+bool g_step_sent = false;                       // EE: the GS sent something this slice
+std::deque<u64> g_step_fences;                  // EE: fences written, not yet reached by the lag
+std::atomic<u64> g_step_done{0};                // GS thread: the last fence passed (+1; 0 = none)
+std::mutex g_step_lock;
+std::vector<u64> g_step_finishes;               // GS thread: each FINISH's last fence passed (+1)
+
+void StepSent() {
+    if (g_step && !OnVif1Worker()) g_step_sent = true;
+}
 
 // GsReadInto's reads, kept alive while their entries are in the ring (an
 // entry holds only its index here).
@@ -287,6 +308,10 @@ struct Feed {
                             size = 1;
                             break;
                         }
+                        case kFence:
+                            g_step_done.store((u64(e[1]) | u64(e[2]) << 32) + 1, std::memory_order_release);
+                            size = 3;
+                            break;
                         case kWrap:
                             size = kRing - at;
                             break;
@@ -355,8 +380,78 @@ void SyncGs() {
     if (g_feed) g_feed->Sync();
 }
 
+void SetGsStep(bool on) {
+    g_step = on;
+    if (const char* lag = std::getenv("PS2HOST_GS_STEP_LAG")) g_step_lag = u64(std::atoi(lag));
+}
+
+bool GsStep() { return g_step && g_feed != nullptr; }
+
+void GsStepFinish() {
+    std::lock_guard<std::mutex> hold(g_step_lock);
+    g_step_finishes.push_back(g_step_done.load(std::memory_order_relaxed));
+}
+
+void GsStepSliceEnd() {
+    if (!GsStep()) return;
+    if (g_step_sent) {
+        u32* e = g_feed->Reserve(3);
+        e[0] = Header(kFence, 0, 0);
+        e[1] = u32(g_step_epoch);
+        e[2] = u32(g_step_epoch >> 32);
+        g_feed->Publish(3);
+        g_step_fences.push_back(g_step_epoch);
+        g_step_sent = false;
+    }
+    ++g_step_epoch;
+}
+
+bool GsStepFinishesDue() {
+    if (!GsStep() || g_step_fences.empty()) return false;
+    // The last fence the lag has reached: everything sent up to it is drawn
+    // before the EE goes on, and the FINISHes it drew (noted before it) go.
+    bool reached = false;
+    u64 fence = 0;
+    while (!g_step_fences.empty() && g_step_fences.front() + g_step_lag <= g_step_epoch) {
+        fence = g_step_fences.front();
+        g_step_fences.pop_front();
+        reached = true;
+    }
+    if (!reached) return false;
+    if (g_step_done.load(std::memory_order_acquire) < fence + 1) {
+        g_feed->Wake();
+        Timed timed(Section::GsWait);
+        for (int spins = 0; g_step_done.load(std::memory_order_acquire) < fence + 1; ++spins) {
+            g_feed->Rethrow();
+            if (spins < 4096) Pause();
+            else std::this_thread::yield();
+        }
+    }
+    bool any = false;
+    std::lock_guard<std::mutex> hold(g_step_lock);
+    std::size_t kept = 0;
+    for (u64 after : g_step_finishes) {
+        if (after < fence + 1) any = true;
+        else g_step_finishes[kept++] = after;
+    }
+    g_step_finishes.resize(kept);
+    return any;
+}
+
+bool GsStepEnd() {
+    if (!GsStep()) return false;
+    g_feed->Sync();
+    g_step = false;
+    g_step_fences.clear();
+    std::lock_guard<std::mutex> hold(g_step_lock);
+    const bool any = !g_step_finishes.empty();
+    g_step_finishes.clear();
+    return any;
+}
+
 void GsQword(int path, u64 low, u64 high) {
     if (!g_feed) return gs::TheGs().Qword(path, low, high);
+    StepSent();
     Producing producing;
     u32* e = g_feed->Reserve(5);
     e[0] = Header(kQword, path, 0);
@@ -369,6 +464,7 @@ void GsQword(int path, u64 low, u64 high) {
 
 void GsWord(int path, u32 word) {
     if (!g_feed) return gs::TheGs().Word(path, word);
+    StepSent();
     Producing producing;
     u32* e = g_feed->Reserve(2);
     e[0] = Header(kWord, path, 0);
@@ -378,6 +474,7 @@ void GsWord(int path, u32 word) {
 
 void GsWords(int path, const u32* words, u32 count, u32 from) {
     if (!g_feed) return gs::TheGs().Words(path, words, count, from);
+    StepSent();
     Producing producing;
     while (count) {
         const u32 run = count < kMaxRun ? count : kMaxRun;
@@ -399,6 +496,7 @@ void GsReadInto(std::shared_ptr<GsLateRead> read) {
         read->done.store(true, std::memory_order_release);
         return;
     }
+    StepSent();
     Producing producing;
     {
         std::lock_guard<std::mutex> hold(g_reads_lock);
@@ -476,6 +574,7 @@ bool GsFrame(u64 frame) {
         g_frame_handler(frame);
         return true;
     }
+    StepSent();
     u32* e = g_feed->Reserve(3);
     e[0] = Header(kFrame, 0, 0);
     e[1] = u32(frame);
@@ -490,6 +589,7 @@ void GsPrivileged(u32 address, u64 value) {
         return;
     }
     if (!g_feed) return gs::TheGs().SetPrivileged(address, value);
+    StepSent();
     u32* e = g_feed->Reserve(4);
     e[0] = Header(kPrivileged, 0, 0);
     e[1] = address;

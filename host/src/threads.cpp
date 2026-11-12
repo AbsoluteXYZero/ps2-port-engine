@@ -357,6 +357,7 @@ std::atomic<u32> g_posted_intc{0};
 
 void DeliverPendingDmac() {
     Scheduler& s = S();
+    if (GsStepFinishesDue()) DeliverGsFinish();      // --gs-step: the GS thread's FINISH, at its fixed place
     const u32 posted = g_posted_intc.exchange(0, std::memory_order_acq_rel);
     for (u32 cause = 0; cause < 32; ++cause)
         if ((posted >> cause) & 1) RaiseIntc(cause);
@@ -650,6 +651,7 @@ void LoopHead(lifted::Context& c, u32 address) {
             step = std::max<u64>(wait, u64(kIdleSliceIterations) * kNsPerIteration);
         }
         AdvanceClock(step);
+        GsStepSliceEnd();                   // --gs-step: a fence after what this slice sent the GS
         if (VblankReached()) s.vblank_due = true;
         s.timer_due = true;                 // DeliverTimers raises only what is due
     }
@@ -949,6 +951,7 @@ void StartRealTime() {
         JoinVif1("real time");          // no GS words half sent when the feed begins
         StartGsThread();
     }
+    if (GsStepEnd()) DeliverGsFinish();     // --gs-step ends with real time: a FINISH held goes now
     LeaveVirtualClock();
     s.virtual_time = false;
     s.realtime = s.loop_budget == INT64_MAX;

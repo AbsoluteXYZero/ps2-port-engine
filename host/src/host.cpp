@@ -905,7 +905,9 @@ int Run(const Options& options) {
     // GS thread started as real time begins (StartRealTime). On its thread
     // the GS raises FINISH when the host's timing lets it, and a replayed
     // session could land its presses a frame off (DoC's Config menu).
-    const bool gs_thread_later = options.virtual_time && options.real_time_from && !options.gs_inline;
+    const bool gs_step = options.gs_step && options.virtual_time && !options.gs_inline;
+    const bool gs_thread_later = options.virtual_time && options.real_time_from && !options.gs_inline && !gs_step;
+    SetGsStep(gs_step);
     if (gs_thread_later) SetGsThreadAtRealTime(true);
     else if (!options.gs_inline) StartGsThread();
     lifted::Context c = NewContext();
@@ -991,6 +993,7 @@ int Main(int argc, char** argv) {
         else if (arg == "--until-frame" && i + 1 < argc) options.until_frame = std::stoull(argv[++i]);
         else if (arg == "--frame-times" && i + 1 < argc) options.frame_times = unsigned(std::stoul(argv[++i]));
         else if (arg == "--gs-inline") options.gs_inline = true;
+        else if (arg == "--gs-step") options.gs_step = true;
         else if (arg == "--gs-trace-frame" && i + 1 < argc) options.gs_trace_frame = std::stoll(argv[++i]);
         else if (arg == "--gs-dump-frame" && i + 1 < argc) options.gs_dump_frame = std::stoll(argv[++i]);
         else if (arg == "--sample") options.sample = true;

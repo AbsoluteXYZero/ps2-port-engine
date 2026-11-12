@@ -185,12 +185,20 @@ std::vector<std::string> PlayArguments(const char* self) {
             if (entry.is_directory()) old.push_back(entry.path());
         std::sort(old.begin(), old.end());
         for (std::size_t i = 0; i + 10 < old.size(); ++i) fs::remove_all(old[i], error);
-        // The GS on the EE's thread: on its own it raises FINISH when the
-        // machine's timing lets it, and two runs part (the title by frame
-        // 680 or 683). Inline they repeat to the picture; DoC's heaviest
-        // gameplay then runs at 51-57 pictures a second (2x or 4x).
-        arguments.insert(arguments.end(), {"--virtual-time", "--paced", "--gs-inline", "--record-input",
-                                           (session / "input.txt").string()});
+        // The GS on its own thread, its FINISH handed to the EE at fixed
+        // places (--gs-step): left to the machine's timing two runs part
+        // (the title by frame 680 or 683). On the EE's thread (--gs-inline)
+        // they repeated too, but DoC's gameplay ran at 80% of full speed
+        // (a session's 4850 frames: 101-105 s; --gs-step 86.8 s, 83.4 s
+        // unrecorded). The flags beside the recording: a replay takes the same.
+        const std::vector<std::string> flags = {"--virtual-time", "--paced", "--gs-step"};
+        arguments.insert(arguments.end(), flags.begin(), flags.end());
+        arguments.insert(arguments.end(), {"--record-input", (session / "input.txt").string()});
+        if (std::FILE* note = std::fopen((session / "flags.txt").string().c_str(), "w")) {
+            for (const std::string& flag : flags) std::fprintf(note, "%s ", flag.c_str());
+            std::fputc('\n', note);
+            std::fclose(note);
+        }
         // The sound, paced: it comes in uneven batches, and slower than the
         // clock in the heaviest stretches - a deeper ring, and play a little
         // low rather than in pieces (DoC: 11 dropouts in 47 s -> 2).
