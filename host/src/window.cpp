@@ -612,8 +612,8 @@ void RefreshOverlay() {
         const double game = GamePicturesPerSecond();
         const double fps = game >= 0.0 ? game : g_display->PresentsPerSecond();
         char text[32];
-        if (fps > 0) std::snprintf(text, sizeof text, "FPS %.1f", fps);
-        else std::snprintf(text, sizeof text, "FPS --");
+        if (fps > 0) std::snprintf(text, sizeof text, "%.1f", fps);
+        else std::snprintf(text, sizeof text, "--");
         lines.push_back(text);
     }
 #endif
