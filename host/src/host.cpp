@@ -910,6 +910,10 @@ int Run(const Options& options) {
     SetGsStep(gs_step);
     if (gs_thread_later) SetGsThreadAtRealTime(true);
     else if (!options.gs_inline) StartGsThread();
+    // --gs-step: VIF1's worker too (its fences keep the run the same run);
+    // without it the EE walked VIF1 and VU1 itself, up to 17% slower than
+    // real time in DoC's gameplay - the sound slowed with it.
+    if (gs_step && !options.vif1_sync) StartVif1Worker();
     lifted::Context c = NewContext();
     timeline::NameThread("EE");
     Watchdog watchdog(options.timeout_seconds);

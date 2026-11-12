@@ -332,7 +332,9 @@ std::deque<u8> g_fifo_rest;                             // what the FIFO gives n
 
 bool LateReadBack() {
     static const bool on = Setting("late_readback", "off") == "on";
-    return on && Vif1Async() && GsThreaded();
+    // Not under --gs-step: a late answer is the newest finished, which depends
+    // on the PC's timing.
+    return on && Vif1Async() && GsThreaded() && !GsStep();
 }
 
 // Only small read-backs are answered late: a game that reads the whole
@@ -845,6 +847,9 @@ bool Vif1Guessable(u32 address, u32 size) { return size == 4 && address == kGifS
 
 bool Vif1Guess(u32 address, u32* value) {
     if (!Vif1Async() || address != kGifStat || g_guessing_off || !g_gif_shadow.known) return false;
+    // --gs-step: no guesses - a wrong one is found when the worker gets to
+    // it, at no fixed place; the read waits for the worker instead.
+    if (GsStep()) return false;
     // Read again straight away, the game waiting for it to change: it waits
     // for the worker.
     if (g_guessed_last == address) return false;

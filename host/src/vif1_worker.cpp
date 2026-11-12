@@ -165,6 +165,7 @@ void Vif1Run(std::function<void()> command) {
         return;
     }
     Worker& w = *g_worker;
+    GsStepQueued();         // --gs-step: this slice ends with a fence after it
     std::unique_lock<std::mutex> lock(w.mutex);
     if (w.pending.load() >= kMaxQueued) {
         Timed timed(Section::GsWait);

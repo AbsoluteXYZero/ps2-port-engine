@@ -66,7 +66,10 @@ enum : u32 { kQword = 1, kWord = 2, kWords = 3, kPrivileged = 4, kWrap = 5, kFra
 // the same game, with the GS drawing beside the EE (--gs-inline: 80% of
 // full speed through DoC's gameplay, recorded sessions).
 bool g_step = false;
-u64 g_step_lag = 2;
+// 6: with VIF1's worker, DoC's gameplay 57-60 pictures a second and at most
+// 5% behind real time; 2: 7-10% behind; 8 and up: the game waits for the
+// FINISH and draws 30-50.
+u64 g_step_lag = 6;
 u64 g_step_epoch = 0;                           // EE: slices ended
 bool g_step_sent = false;                       // EE: the GS sent something this slice
 std::deque<u64> g_step_fences;                  // EE: fences written, not yet reached by the lag
@@ -392,15 +395,27 @@ void GsStepFinish() {
     g_step_finishes.push_back(g_step_done.load(std::memory_order_relaxed));
 }
 
+void GsStepQueued() {
+    if (g_step) g_step_sent = true;
+}
+
 void GsStepSliceEnd() {
     if (!GsStep()) return;
     if (g_step_sent) {
-        u32* e = g_feed->Reserve(3);
-        e[0] = Header(kFence, 0, 0);
-        e[1] = u32(g_step_epoch);
-        e[2] = u32(g_step_epoch >> 32);
-        g_feed->Publish(3);
-        g_step_fences.push_back(g_step_epoch);
+        const u64 epoch = g_step_epoch;
+        auto fence = [epoch] {
+            u32* e = g_feed->Reserve(3);
+            e[0] = Header(kFence, 0, 0);
+            e[1] = u32(epoch);
+            e[2] = u32(epoch >> 32);
+            g_feed->Publish(3);
+        };
+        // VIF1's worker running: the fence goes through its queue, after the
+        // work this slice queued there (that work feeds the GS from the
+        // worker). The EE decides each fence; the worker only writes it.
+        if (Vif1Async()) Vif1Run(fence);
+        else fence();
+        g_step_fences.push_back(epoch);
         g_step_sent = false;
     }
     ++g_step_epoch;
@@ -423,8 +438,16 @@ bool GsStepFinishesDue() {
         Timed timed(Section::GsWait);
         for (int spins = 0; g_step_done.load(std::memory_order_acquire) < fence + 1; ++spins) {
             g_feed->Rethrow();
-            if (spins < 4096) Pause();
-            else std::this_thread::yield();
+            if (spins < 4096) {
+                Pause();
+                continue;
+            }
+            // The fence may come from VIF1's worker after the wake above: wake
+            // the GS thread again; a worker that failed skips the fence, so its
+            // failure is thrown here (JoinVif1) rather than waited on for ever.
+            if (Vif1Async() && !Vif1Busy()) JoinVif1("fence");
+            g_feed->Wake();
+            std::this_thread::yield();
         }
     }
     bool any = false;
@@ -440,6 +463,7 @@ bool GsStepFinishesDue() {
 
 bool GsStepEnd() {
     if (!GsStep()) return false;
+    if (Vif1Async() && !OnVif1Worker()) JoinVif1("step end");
     g_feed->Sync();
     g_step = false;
     g_step_fences.clear();

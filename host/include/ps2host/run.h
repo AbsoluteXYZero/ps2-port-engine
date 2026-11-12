@@ -248,9 +248,12 @@ bool GsThreaded();
    the GS thread, a FINISH drawn. GsStepSliceEnd: the EE, at each virtual
    slice's end. GsStepFinishesDue: the EE, where it delivers interrupts -
    whether a FINISH is due now (it waits for the GS thread if behind).
-   GsStepEnd: step mode off (real time begins); whether a FINISH was left. */
+   GsStepEnd: step mode off (real time begins); whether a FINISH was left.
+   GsStepQueued: the EE queued work for VIF1's worker this slice (it may feed
+   the GS), so the slice ends with a fence, written through the worker. */
 void SetGsStep(bool on);
 bool GsStep();
+void GsStepQueued();
 void GsStepFinish();
 void GsStepSliceEnd();
 bool GsStepFinishesDue();
