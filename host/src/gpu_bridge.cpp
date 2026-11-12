@@ -2543,7 +2543,12 @@ void PresentWaiting() {
     if (!g_present_waits) return;
     g_present_waits = false;
     if (ps2gpu::Display* display = WindowDisplay()) {
-        const bool pace = !VirtualClock() && SettingOn("frame_pacing", FramePacingDefault());    // (PC SETTINGS)
+        // A --paced virtual-time run (a recorded session) is played by a
+        // person: its pictures paced too. Unpaced, each went out the moment
+        // the GS thread finished it - a session's 4300 blanks: 133 shown
+        // late, the picture repeated for 185 frames' time (real time: 2).
+        const bool played = !VirtualClock() || Paced();
+        const bool pace = played && SettingOn("frame_pacing", FramePacingDefault());    // (PC SETTINGS)
         PresentGpuPicture(*display, pace ? FrameDue(g_present_frame) : 0);
     }
 }

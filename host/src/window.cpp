@@ -631,6 +631,7 @@ void SetWindowOverlay(const std::vector<std::string>& lines) {
 }
 
 void CountGamePicture() { g_game_pictures.fetch_add(1, std::memory_order_relaxed); }
+u64 GamePictureCount() { return g_game_pictures.load(std::memory_order_relaxed); }
 
 void SetWindowStatus(const std::string& status) {
 #ifdef PS2HOST_VULKAN

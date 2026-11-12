@@ -908,6 +908,10 @@ int Run(const Options& options) {
     const bool gs_step = options.gs_step && options.virtual_time && !options.gs_inline;
     const bool gs_thread_later = options.virtual_time && options.real_time_from && !options.gs_inline && !gs_step;
     SetGsStep(gs_step);
+    // A replay's FINISH places if it has them; else a recording's are written.
+    bool step_replayed = false;
+    if (gs_step && !options.replay_input.empty()) step_replayed = SetGsStepFile(options.replay_input + ".finish", false);
+    if (gs_step && !step_replayed && !options.record_input.empty()) SetGsStepFile(options.record_input + ".finish", true);
     if (gs_thread_later) SetGsThreadAtRealTime(true);
     else if (!options.gs_inline) StartGsThread();
     lifted::Context c = NewContext();

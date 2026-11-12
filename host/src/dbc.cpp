@@ -43,6 +43,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -747,10 +748,35 @@ bool SameMouse(const MouseLine& a, bool ok, const HostMouseState& s) {
 
 std::string g_record_path;
 
+// Each frame's real time (<path>.frames, beside a recording; or
+// PS2HOST_FRAME_LOG=<file> on any run): "frame ms pictures gs_busy_ms" - the
+// real clock since the run began, the game's own pictures so far
+// (CountGamePicture), the GS thread's busy time so far. A recording's
+// virtual clock says nothing of how the session ran on the machine: this
+// says where it ran slow, and what was busy.
+std::FILE* g_frame_log = nullptr;
+std::chrono::steady_clock::time_point g_frame_log_start;
+
+void OpenFrameLog(const std::string& path) {
+    if (g_frame_log) return;
+    g_frame_log = std::fopen(path.c_str(), "w");
+    g_frame_log_start = std::chrono::steady_clock::now();
+}
+
+void FrameLogFrame(u64 frame) {
+    if (!g_frame_log) return;
+    const auto now = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - g_frame_log_start).count();
+    std::fprintf(g_frame_log, "%llu %.2f %llu %.1f\n", (unsigned long long)frame, ms,
+                 (unsigned long long)GamePictureCount(), double(GsBusyMicroseconds()) / 1000.0);
+    if (frame % 60 == 0) std::fflush(g_frame_log);
+}
+
 bool RecordInput(const std::string& path) {
     g_record_path = path;
     g_record = std::fopen(path.c_str(), "w");
     g_mouse_record = std::fopen((path + ".mouse").c_str(), "w");
+    OpenFrameLog(path + ".frames");
     return g_record != nullptr;
 }
 
@@ -867,6 +893,12 @@ bool ReplayInput(const std::string& path) {
 // Each frame: every socket's device writes its state into the next block.
 void DbcFrame() {
     ++g_frame;
+    static const bool frame_log_env = [] {
+        if (const char* path = std::getenv("PS2HOST_FRAME_LOG")) OpenFrameLog(path);
+        return true;
+    }();
+    (void)frame_log_env;
+    FrameLogFrame(g_frame);
     PadmanFrame();
     Dbc& d = D();
     Memory& m = GuestMemory();

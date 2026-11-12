@@ -250,6 +250,10 @@ bool GsThreaded();
    whether a FINISH is due now (it waits for the GS thread if behind).
    GsStepEnd: step mode off (real time begins); whether a FINISH was left. */
 void SetGsStep(bool on);
+/* --gs-step with --record-input: each FINISH as the GS thread drew it, where
+   it reached the EE written to <path> (no wait); with --replay-input: handed
+   over at those places from <path>. Without the file: the lag. */
+bool SetGsStepFile(const std::string& path, bool recording);
 bool GsStep();
 void GsStepFinish();
 void GsStepSliceEnd();
@@ -400,6 +404,8 @@ void SetWindowStatus(const std::string& status);
 /* A port's: the game finished a picture (its own frame, not the screen's
    refresh) - the FPS counter (F1) then shows these a second. */
 void CountGamePicture();
+/* The pictures counted so far (the frame log: dbc.cpp). */
+u64 GamePictureCount();
 /* A panel of text over the picture (a game's tool, its menu): the lines,
    the first a heading, one starting with '>' picked out; none when empty. */
 void SetWindowOverlay(const std::vector<std::string>& lines);
@@ -572,6 +578,7 @@ bool ReplayInput(const std::string& path);
 /* --paced: a --virtual-time run's vertical blanks no closer than the
    display's, so a person can play it (and record it) at the game's speed. */
 void SetPaced(bool on);
+bool Paced();
 /* A game's own controls: the controller's state each pad read, before the
    game sees it - its buttons (DualShock 2 inputs, libpad's order) and their
    pressures to change as the filter likes; the keyboard and scripted presses

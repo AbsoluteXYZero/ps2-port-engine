@@ -1422,6 +1422,7 @@ u64 IdleNanoseconds() { return g_idle_ns.load(std::memory_order_relaxed); }
 void SetVif1Worker(bool on) { g_vif1_worker_wanted = on; }
 void SetRealTimeFrom(u64 frame) { g_real_time_from = frame; }
 void SetPaced(bool on) { g_paced = on; }
+bool Paced() { return g_paced; }
 
 void SetFastUntil(u64 frame, unsigned factor) {
     g_fast_until = frame;
