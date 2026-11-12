@@ -23,6 +23,9 @@
  * PS2HOST_AUDIO_MUTE=1: played (the device measured) but silent.
  * PS2HOST_AUDIO_LATENCY_MS=n: the ring's target, 20 to 250 ms.
  * PS2HOST_AUDIO_WAVEOUT=1: the wave device even where WASAPI would open.
+ * PS2HOST_AUDIO_OUT_RAW=file: what the device is given, raw stereo float32.
+ * PS2HOST_AUDIO_STRETCH=r: up to r slower than real time (the recorder:
+ *   0.15), time-stretched - the pitch kept - when r is past 0.5%.
  */
 
 #define WIN32_LEAN_AND_MEAN
@@ -98,6 +101,24 @@ struct Device {
     float last[2] = {0, 0};             // the last frame played: faded out from
     unsigned fade = 0;                  // frames left of a fade in
 
+    // Time-stretch (the recorder: PS2HOST_AUDIO_STRETCH): a game slower than
+    // real time plays its sound slower at the same pitch, as PCSX2's
+    // SoundTouch does - WSOLA: 21 ms grains, half overlapped (Hann windows,
+    // which sum to 1), each started where it best continues the one before
+    // within +-5 ms of where the tempo puts it. At tempo 1 the best match
+    // is the sound's own continuation: played as it came.
+    static constexpr unsigned kHop = 512;           // 10.7 ms
+    static constexpr unsigned kSearch = 256;        // 5.3 ms each way
+    bool stretch = false;
+    float window[2 * kHop] = {};
+    float hop_out[2 * kHop] = {};                   // one hop played out (stereo)
+    unsigned hop_at = kHop;                         // frames of it played (kHop: none left)
+    float tail[2 * kHop] = {};                      // the last grain's second half, windowed
+    double grain_ideal = 0;                         // where the tempo puts the next grain
+    unsigned long long grain_last = 0;              // the last grain's start
+    bool primed = false;                            // a grain played since the last silence
+    bool StretchHop(double tempo);
+
     ~Device() { Close(); }
     void Close() {
         stop = true;
@@ -148,6 +169,64 @@ inline float Cubic(float a, float b, float c, float d, float t) {
     return b + 0.5f * t * (c - a + t * (2.0f * a - 5.0f * b + 4.0f * c - d + t * (3.0f * (b - c) + d - a)));
 }
 
+// One hop of time-stretched sound into hop_out; false if the ring has too
+// little for the next grain (the caller plays silence and buffers).
+bool Device::StretchHop(double tempo) {
+    const float* data = ring.data.data();
+    auto at = [&](unsigned long long n, int ch) { return data[2 * (n % kRingFrames) + ch]; };
+    const unsigned long long end = ring.written.load(std::memory_order_acquire);
+    const unsigned long long oldest = ring.read.load(std::memory_order_relaxed);
+    unsigned long long start = 0;
+    if (!primed) {
+        start = oldest;
+        if (start + 2 * kHop > end) return false;
+        grain_ideal = double(start);
+        std::fill(std::begin(tail), std::end(tail), 0.0f);
+    } else {
+        const unsigned long long ideal = (unsigned long long)grain_ideal;
+        const unsigned long long low = std::max(oldest, ideal > kSearch ? ideal - kSearch : 0ull);
+        const unsigned long long high = ideal + kSearch;
+        if (high + 2 * kHop > end) return false;
+        // The candidate whose start sounds most like the last grain's own
+        // continuation (every 4th frame, both channels summed; normalised).
+        const unsigned long long natural = grain_last + kHop;
+        double best_score = -1e30;
+        start = ideal;
+        for (unsigned long long s = low; s <= high; ++s) {
+            double dot = 0, energy = 1e-9;
+            for (unsigned i = 0; i < kHop; i += 4) {
+                const double want = double(at(natural + i, 0)) + double(at(natural + i, 1));
+                const double have = double(at(s + i, 0)) + double(at(s + i, 1));
+                dot += want * have;
+                energy += have * have;
+            }
+            const double score = dot / std::sqrt(energy);
+            if (score > best_score) {
+                best_score = score;
+                start = s;
+            }
+        }
+    }
+    // The grain: its first half overlaps the last grain's second half.
+    for (unsigned i = 0; i < kHop; ++i) {
+        for (int ch = 0; ch < 2; ++ch) {
+            const float first = at(start + i, ch) * window[i];
+            const float second = at(start + kHop + i, ch) * window[kHop + i];
+            hop_out[2 * i + ch] = tail[2 * i + ch] + first;
+            tail[2 * i + ch] = second;
+        }
+    }
+    grain_last = start;
+    grain_ideal += double(kHop) * tempo;
+    primed = true;
+    // Kept from here on: what the next search and grain may read.
+    const double next_low = grain_ideal - double(kSearch);
+    unsigned long long keep = std::min(grain_last + kHop, next_low > 0 ? (unsigned long long)next_low : 0ull);
+    keep = std::max(keep, oldest);
+    ring.read.store(keep, std::memory_order_release);
+    return true;
+}
+
 void Device::Render(float* out, unsigned frames) {
     const unsigned long long available = ring.Filled();
     // The fill the rate control steers by: the ring's, smoothed - it jumps by a
@@ -172,6 +251,8 @@ void Device::Render(float* out, unsigned frames) {
         ring.read.store(newest - target_frames, std::memory_order_release);
         smoothed_fill = double(target_frames);
         phase = 0;
+        primed = false;                 // the time-stretch starts again from here
+        hop_at = kHop;
         fade = kFadeFrames;
         if (log) stats.dropped += available - target_frames;
     }
@@ -188,12 +269,34 @@ void Device::Render(float* out, unsigned frames) {
         AtomicMin(stats.stretch_min, step);
         AtomicMax(stats.stretch_max, step);
     }
+    unsigned k = 0;
+    if (stretch) {
+        // Time-stretched: the tempo is the step, the pitch kept.
+        for (; k < frames; ++k) {
+            if (hop_at == kHop) {
+                if (!StretchHop(step)) break;
+                hop_at = 0;
+            }
+            for (int ch = 0; ch < 2; ++ch) {
+                float v = hop_out[2 * hop_at + ch];
+                if (fade) v *= float(kFadeFrames - fade) / float(kFadeFrames);
+                out[2 * k + ch] = v;
+            }
+            if (fade) --fade;
+            last[0] = out[2 * k];
+            last[1] = out[2 * k + 1];
+            ++hop_at;
+        }
+        if (k < frames) {
+            primed = false;
+            hop_at = kHop;
+        }
+    }
     const float* data = ring.data.data();
     unsigned long long at = ring.read.load(std::memory_order_relaxed);
     const unsigned long long end = ring.written.load(std::memory_order_acquire);
     auto frame = [&](unsigned long long n, int ch) { return data[2 * (n % kRingFrames) + ch]; };
-    unsigned k = 0;
-    for (; k < frames; ++k) {
+    for (; !stretch && k < frames; ++k) {
         // Four frames around the position: at-1, at, at+1, at+2.
         if (at + 2 >= end) break;
         const float t = float(phase);
@@ -211,7 +314,7 @@ void Device::Render(float* out, unsigned frames) {
         at += (unsigned long long)whole;
         phase -= whole;
     }
-    ring.read.store(at, std::memory_order_release);
+    if (!stretch) ring.read.store(at, std::memory_order_release);
     if (k < frames) {
         // Ran dry: what was playing fades to silence, and the ring fills to
         // the target before it plays again.
@@ -224,6 +327,14 @@ void Device::Render(float* out, unsigned frames) {
         last[0] = last[1] = 0;
         buffering = true;
     }
+    // PS2HOST_AUDIO_OUT_RAW=file: what the device is given (before a mute),
+    // raw stereo float32 at 48 kHz - the rate control's and the time-stretch's
+    // output checked without anyone listening.
+    static std::FILE* const out_raw = [] {
+        const char* path = std::getenv("PS2HOST_AUDIO_OUT_RAW");
+        return path ? std::fopen(path, "wb") : nullptr;
+    }();
+    if (out_raw) std::fwrite(out, sizeof(float), 2 * std::size_t(frames), out_raw);
     if (mute) std::fill(out, out + 2 * frames, 0.0f);
     if (log) {
         const int ms = int(available * 1000 / kRate);
@@ -405,6 +516,11 @@ bool OpenAudio() {
         d.target_frames = unsigned(kRate * std::clamp(std::atoi(ms), 20, 250) / 1000);
     if (const char* reach = std::getenv("PS2HOST_AUDIO_STRETCH"))
         d.slow_reach = std::clamp(std::atof(reach), kMaxStretch, 0.25);
+    // A reach past the rate control's own (the recorder's): time-stretched,
+    // the pitch kept (Device::StretchHop).
+    d.stretch = d.slow_reach > kMaxStretch;
+    for (unsigned i = 0; i < 2 * Device::kHop; ++i)
+        d.window[i] = float(0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * double(i) / double(2 * Device::kHop)));
     const bool wave_only = std::getenv("PS2HOST_AUDIO_WAVEOUT") != nullptr;
     d.thread = std::thread([&d, wave_only] {
         timeline::NameThread("audio");
