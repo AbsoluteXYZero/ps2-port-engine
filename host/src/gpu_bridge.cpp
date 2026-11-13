@@ -196,6 +196,10 @@ struct Cached {
     std::vector<const Owned*> over;
     std::size_t owned_seen = 0;
     std::list<u64>::iterator lru;
+    // A palettized texture's key without its CLUT (Bridge::variants), and the
+    // last frame it was drawn with.
+    u64 address_key = 0;
+    u64 used_frame = 0;
 };
 
 struct Bridge {
@@ -226,6 +230,16 @@ struct Bridge {
     std::map<std::tuple<u32, u32, u32, bool>, Owned> owned;
     std::unordered_map<u64, Cached> textures;
     std::list<u64> texture_lru;     // most recent first
+    // A palettized texture's cached keys by its key without the CLUT: the
+    // same texels through other CLUTs (CachedTexture's reuse).
+    std::unordered_map<u64, std::vector<u64>> variants;
+    void ForgetVariant(const Cached& t, u64 key) {
+        auto found = variants.find(t.address_key);
+        if (found == variants.end()) return;
+        std::vector<u64>& keys = found->second;
+        keys.erase(std::remove(keys.begin(), keys.end(), key), keys.end());
+        if (keys.empty()) variants.erase(found);
+    }
     // The textures over each page (32 blocks) of local memory, for what a
     // write there invalidates: scanning all 2,048 on every write was 3% of a
     // race. Elements of `textures` stay put until erased. Each with its
@@ -308,6 +322,7 @@ struct Bridge {
     u64 write_backs = 0, reloads = 0, decodes = 0;
     u64 unchanged = 0;              // textures invalidated whose texels proved the same
     u64 gpu_decodes = 0;            // textures decoded on the GPU from its copy of local memory
+    u64 reused_textures = 0;        // images taken over by a texture through another CLUT
     u64 replacements = 0;           // a texture pack's in their place (texture_pack.h)
     // The CLUT, in rows of 16 entries (bit r for row r): which the GS model
     // holds as loaded (a load from blocks the CPU has), which the GPU's copy
@@ -1038,13 +1053,41 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
     if (Bits(c.clamp, 0, 2) >= 2 || Bits(c.clamp, 2, 2) >= 2) key ^= c.clamp * 0xC2B2AE3D27D4EB4Full;
     key ^= texa * 0x165667B19E3779F9ull;
     const u32 clut_rows = ClutRowsOf(psm, Bits(c.tex0, 56, 5));
-    key ^= ClutHash(b, psm, Bits(c.tex0, 56, 5)) * 0x27D4EB2F165667C5ull;
     gs::MipLevels mips = gs::LevelsOf(c);
     if (!gs::MipMode(c)) mips.count = 1;        // levels never read: not decoded
     for (u32 n = 1; n < mips.count; ++n) key ^= (u64(mips.tbp[n]) << 6 | mips.tbw[n]) * (0x9E3779B97F4A7C15ull + n);
+    const u64 address_key = key;                // all but the CLUT
+    key ^= ClutHash(b, psm, Bits(c.tex0, 56, 5)) * 0x27D4EB2F165667C5ull;
     Cached& t = b.textures[key];
     if (!t.renderer_key) {
-        t.renderer_key = b.next_texture++;
+        // A palettized texture through a CLUT not seen before: the image of
+        // the same texels through another CLUT, not drawn with this frame,
+        // decoded again for this one - its draws are recorded before, so
+        // they keep what they sampled. Dirge of Cerberus loads a new CLUT for
+        // each shadowed object: 7 new textures a frame, never seen again,
+        // each a new image on the GPU until the cache's 4,096 were full.
+        u64 reused = 0;
+        if (clut_rows) {
+            auto siblings = b.variants.find(address_key);
+            if (siblings != b.variants.end()) {
+                for (u64 other_key : siblings->second) {
+                    auto other = b.textures.find(other_key);
+                    if (other == b.textures.end() || &other->second == &t) continue;
+                    Cached& o = other->second;
+                    if (o.used_frame >= b.frame || o.replaced || o.pack_pending) continue;
+                    reused = o.renderer_key;
+                    b.texture_lru.erase(o.lru);
+                    b.IndexTexture(&o, false);
+                    b.ForgetVariant(o, other_key);
+                    b.textures.erase(other);
+                    ++b.reused_textures;
+                    break;
+                }
+            }
+            b.variants[address_key].push_back(key);
+        }
+        t.address_key = address_key;
+        t.renderer_key = reused ? reused : b.next_texture++;
         b.texture_lru.push_front(key);
         t.lru = b.texture_lru.begin();
         ++g_mutations;
@@ -1061,6 +1104,7 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
     } else {
         b.texture_lru.splice(b.texture_lru.begin(), b.texture_lru, t.lru);
     }
+    t.used_frame = b.frame;
     // The GPU drawing over its blocks since it was decoded makes it out of date
     // as surely as memory written there.
     if (t.owned_seen != b.owned.size()) {
@@ -1217,6 +1261,7 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
             ++g_mutations;
             b.renderer->ReleaseTexture(found->second.renderer_key);
             b.IndexTexture(&found->second, false);
+            b.ForgetVariant(found->second, old);
             b.textures.erase(found);
         }
     }
@@ -2659,10 +2704,12 @@ void GpuShadowFrame(u64 frame, const std::string& dump_dir) {
             s.renderer->Kick();
         }
         if (frame % 100 == 0)
-            std::fprintf(stderr, "[gpu] frame %llu: %llu draws, %llu write-backs, %llu reloads, %llu decodes, %zu images, %zu textures\n",
+            std::fprintf(stderr, "[gpu] frame %llu: %llu draws, %llu write-backs, %llu reloads, %llu decodes, %zu images, %zu textures, "
+                                 "%llu reused through another CLUT\n",
                          static_cast<unsigned long long>(frame), static_cast<unsigned long long>(s.serial),
                          static_cast<unsigned long long>(s.write_backs), static_cast<unsigned long long>(s.reloads),
-                         static_cast<unsigned long long>(s.decodes), s.owned.size(), s.textures.size());
+                         static_cast<unsigned long long>(s.decodes), s.owned.size(), s.textures.size(),
+                         static_cast<unsigned long long>(s.reused_textures));
         if (frame % 300 == 0 && std::getenv("PS2HOST_GPU_PROFILE"))
             std::fprintf(stderr, "[gpu] frame %llu: %s\n", static_cast<unsigned long long>(frame),
                          ps2gpu::GpuProfileReport().c_str());
