@@ -527,14 +527,56 @@ void Gs::LoadClut(u64 tex0) {
     ++clut_loads_;
     if (on_clut_load && on_clut_load(tex0, texa_)) return;
     if (on_memory) on_memory(cbp, cbp + 8, false);
-    auto clut = std::make_shared<std::array<u32, 256>>(*clut_);
+    std::array<u32, 256> loaded = *clut_;
     const bool eight = psm == PSMT8 || psm == PSMT8H;
     const u32 count = eight ? 256 : 16;
     // CSM2 (TEX0 bit 55): the CLUT is one row of a CT16 buffer, entry i at
     // (TEXCLUT COU * 16 + i, COV) in a buffer CBW wide - no swizzle, no CSA.
     const bool csm2 = Bits(tex0, 55, 1);
     const u32 cbw = csm2 ? std::max<u32>(1, Bits(texclut_, 0, 6)) : 1;
-    for (u32 i = 0; i < count; ++i) {
+    // CSM1 in a 32- or 16-bit CLUT: its 16x16 (or 8x2) entries all lie in
+    // the page at CBP, so entry i is at CBP * 256 + the byte Address gives
+    // for it at base 0 (Address is linear in the base within a page) - read
+    // straight from memory. A game that loads its CLUT before each draw
+    // (DoC's shadowed objects, about 1,000 a frame) spent 9% of the GS
+    // thread in Memory::Read here.
+    const bool direct = !csm2 && (cpsm == PSMCT32 || cpsm == PSMCT16 || cpsm == PSMCT16S);
+    if (direct) {
+        struct Offsets {
+            u32 ct32[2][256], ct16[2][256], ct16s[2][256];     // [eight][entry]
+            Offsets() {
+                for (int e = 0; e < 2; ++e)
+                    for (u32 i = 0; i < 256; ++i) {
+                        u32 x = i % 8, y = i / 8;
+                        if (e) {
+                            const u32 p = (i & 0xE7) | ((i & 0x08) << 1) | ((i & 0x10) >> 1);
+                            x = p % 16;
+                            y = p / 16;
+                        }
+                        u32 nibble = 0;
+                        ct32[e][i] = Memory::Address(0, 1, x, y, PSMCT32, &nibble);
+                        ct16[e][i] = Memory::Address(0, 1, x, y, PSMCT16, &nibble);
+                        ct16s[e][i] = Memory::Address(0, 1, x, y, PSMCT16S, &nibble);
+                    }
+            }
+        };
+        static const Offsets offsets;
+        const u32* table = cpsm == PSMCT32 ? offsets.ct32[eight] : cpsm == PSMCT16 ? offsets.ct16[eight]
+                                                                                  : offsets.ct16s[eight];
+        const u8* bytes = memory.data();
+        constexpr u32 kMemoryMask = (4u << 20) - 1;
+        for (u32 i = 0; i < count; ++i) {
+            const u8* p = bytes + ((cbp * 256 + table[i]) & kMemoryMask);
+            u32 color;
+            if (cpsm == PSMCT32) {
+                color = u32(p[0]) | u32(p[1]) << 8 | u32(p[2]) << 16 | u32(p[3]) << 24;
+            } else {
+                color = From16(u32(p[0]) | u32(p[1]) << 8, texa_);
+            }
+            loaded[eight ? i : (csa * 16 + i) % 256] = color;
+        }
+    }
+    for (u32 i = 0; !direct && i < count; ++i) {
         // CSM1: an 8-bit CLUT is a 16x16 image with index bits 3 and 4 swapped;
         // a 4-bit one an 8x2 image.
         u32 x, y;
@@ -561,9 +603,13 @@ void Gs::LoadClut(u64 tex0) {
         } else {
             color = From16(raw, texa_);
         }
-        (*clut)[eight || csm2 ? i : (csa * 16 + i) % 256] = color;
+        loaded[eight || csm2 ? i : (csa * 16 + i) % 256] = color;
     }
-    clut_ = clut;
+    // The same entries again (the same CLUT reloaded): the CLUT kept as it
+    // is - a new one is an allocation and a copy, and its readers see no
+    // difference.
+    if (loaded == *clut_) return;
+    clut_ = std::make_shared<std::array<u32, 256>>(loaded);
 }
 
 // ---------------------------------------------------------------- display
