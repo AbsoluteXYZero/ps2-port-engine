@@ -40,6 +40,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -225,6 +226,34 @@ std::vector<Report> g_replay;
 std::size_t g_replay_next = 0;
 bool g_replaying = false;
 
+// SetPadWithheld: buttons the game must not see pressed for now (a port's
+// moment that a button would break: Dirge of Cerberus's minimap reading its
+// map's data while the pause menu must not open); a press meanwhile is
+// given once the hold ends, for 6 frames, so a quick tap is not lost.
+std::atomic<u16> g_withheld{0};
+u16 g_owed = 0;
+u64 g_owed_until = 0;
+
+void Withhold(u8* data) {
+    const u16 report = u16(data[0] | data[1] << 8);         // a bit 0: pressed
+    const u16 pressed = u16(~report);
+    const u16 withheld = g_withheld.load();
+    u16 released = 0, forced = 0;
+    if (withheld) {
+        g_owed |= pressed & withheld;
+        released = withheld;
+        g_owed_until = 0;
+    } else if (g_owed) {
+        if (!g_owed_until) g_owed_until = g_frame + 6;
+        forced = g_owed;
+        if (g_frame + 1 >= g_owed_until) g_owed = 0, g_owed_until = 0;
+    }
+    if (!released && !forced) return;
+    const u16 out = u16((report | released) & ~forced);
+    data[0] = u8(out);
+    data[1] = u8(out >> 8);
+}
+
 // The report as recorded or replayed: a replay's replaces the pad's whole.
 void RecordOrReplay(u8* data) {
     if (g_replaying) {
@@ -398,6 +427,7 @@ void PadData(u32 port, u8* data) {
     static const int kPressure[12] = {5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
     for (u32 i = 0; i < 12; ++i) data[6 + i] = (buttons >> kPressure[i]) & 1 ? 0 : pressure[kPressure[i]];
     if (port == 0) RecordOrReplay(data);    // (port 0's alone: one player's session)
+    if (port == 0) Withhold(data);          // a port's moment the game must not see them (after a replay: the same)
 }
 
 // A port's motors: its controllers' - every controller's while port 0 has them all.
@@ -945,6 +975,7 @@ InputDevice LastInputDevice(u64* frame) {
 }
 
 void SetPadHook(u16 (*hook)()) { g_pad_hook = hook; }
+void SetPadWithheld(u16 buttons) { g_withheld = buttons; }
 
 void SetControllerFilter(void (*filter)(HostPadState* pad)) { g_controller_filter = filter; }
 void SetKeyboardMapper(u16 (*mapper)()) { g_keyboard_mapper = mapper; }

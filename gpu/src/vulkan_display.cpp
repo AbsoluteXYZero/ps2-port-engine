@@ -107,6 +107,36 @@ public:
     VkBuffer overlay_buffer_ = VK_NULL_HANDLE;
     VkDeviceMemory overlay_memory_ = VK_NULL_HANDLE;
     void* overlay_mapped_ = nullptr;
+    // The picture overlay (SetPictureOverlay): a game's element in the
+    // picture's top right, its rows copied only where their alpha is not 0.
+    void SetPictureOverlay(std::vector<std::uint32_t> pixels, std::uint32_t width, std::uint32_t height,
+                           float margin) override {
+        std::lock_guard<std::mutex> hold(picture_overlay_lock_);
+        picture_overlay_ = std::move(pixels);
+        picture_overlay_width_ = width;
+        picture_overlay_height_ = height;
+        picture_overlay_margin_ = margin;
+        ++picture_overlay_generation_;
+    }
+    void PictureSize(std::uint32_t* width, std::uint32_t* height) const override {
+        *width = picture_shown_width_.load();
+        *height = picture_shown_height_.load();
+    }
+    /* The picture overlay into the swapchain image, the picture at
+       (x0, y0) sized dw x dh there. */
+    void DrawPictureOverlay(VkImage target, std::int32_t x0, std::int32_t y0, std::int32_t dw, std::int32_t dh);
+    std::mutex picture_overlay_lock_;
+    std::vector<std::uint32_t> picture_overlay_;
+    std::uint32_t picture_overlay_width_ = 0, picture_overlay_height_ = 0;
+    float picture_overlay_margin_ = 0.0f;
+    std::uint64_t picture_overlay_generation_ = 1;
+    static constexpr VkDeviceSize kPictureOverlayBytes = VkDeviceSize(1024) * 1024 * 4;
+    VkBuffer picture_overlay_buffer_ = VK_NULL_HANDLE;
+    VkDeviceMemory picture_overlay_memory_ = VK_NULL_HANDLE;
+    void* picture_overlay_mapped_ = nullptr;
+    std::uint64_t picture_overlay_slot_generation_[8] = {};
+    std::vector<VkBufferImageCopy> picture_overlay_spans_;
+    std::atomic<std::uint32_t> picture_shown_width_{0}, picture_shown_height_{0};
     void SetTitle(const std::string& title) override {
         std::lock_guard<std::mutex> hold(title_lock_);
         title_ = title;
@@ -940,6 +970,67 @@ void VulkanDisplay::DrawOverlay(VkImage target) {
     vkCmdCopyBufferToImage(cmd_, overlay_buffer_, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 }
 
+void VulkanDisplay::DrawPictureOverlay(VkImage target, std::int32_t x0, std::int32_t y0, std::int32_t dw,
+                                       std::int32_t dh) {
+    picture_shown_width_ = std::uint32_t(std::max(dw, 0));
+    picture_shown_height_ = std::uint32_t(std::max(dh, 0));
+    std::lock_guard<std::mutex> hold(picture_overlay_lock_);
+    const std::uint32_t w = picture_overlay_width_, h = picture_overlay_height_;
+    if (picture_overlay_.empty() || !w || !h || VkDeviceSize(w) * h * 4 > kPictureOverlayBytes) return;
+    if (!picture_overlay_buffer_) {
+        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bci.size = kPictureOverlayBytes * kInFlight;
+        bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        if (vkCreateBuffer(device_, &bci, nullptr, &picture_overlay_buffer_) != VK_SUCCESS) return;
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(device_, picture_overlay_buffer_, &req);
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (vkAllocateMemory(device_, &mai, nullptr, &picture_overlay_memory_) != VK_SUCCESS) return;
+        vkBindBufferMemory(device_, picture_overlay_buffer_, picture_overlay_memory_, 0);
+        vkMapMemory(device_, picture_overlay_memory_, 0, kPictureOverlayBytes * kInFlight, 0, &picture_overlay_mapped_);
+    }
+    // In the picture's top right, `margin` of its height in from the edges;
+    // the window's pixels (the parts past the window's edge left out).
+    const std::int32_t inset = std::int32_t(float(dh) * picture_overlay_margin_);
+    const std::int32_t left = x0 + dw - inset - std::int32_t(w);
+    const std::int32_t top = y0 + inset;
+    if (left < 0 || top < 0 || left + std::int32_t(w) > std::int32_t(extent_.width) ||
+        top + std::int32_t(h) > std::int32_t(extent_.height))
+        return;
+    // This slot's copy (BeginPresent waited for its fence: no present reads it).
+    const VkDeviceSize offset = kPictureOverlayBytes * VkDeviceSize(slot_);
+    if (picture_overlay_slot_generation_[slot_] != picture_overlay_generation_) {
+        std::memcpy(static_cast<char*>(picture_overlay_mapped_) + offset, picture_overlay_.data(),
+                    std::size_t(w) * h * 4);
+        picture_overlay_slot_generation_[slot_] = picture_overlay_generation_;
+    }
+    // A copy for each row's run of opaque pixels (alpha not 0).
+    picture_overlay_spans_.clear();
+    for (std::uint32_t y = 0; y < h; ++y) {
+        const std::uint32_t* row = picture_overlay_.data() + std::size_t(y) * w;
+        std::uint32_t x = 0;
+        while (x < w) {
+            while (x < w && (row[x] >> 24) == 0) ++x;
+            const std::uint32_t start = x;
+            while (x < w && (row[x] >> 24) != 0) ++x;
+            if (x == start) continue;
+            VkBufferImageCopy copy{};
+            copy.bufferOffset = offset + (VkDeviceSize(y) * w + start) * 4;
+            copy.bufferRowLength = w;
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageOffset = {left + std::int32_t(start), top + std::int32_t(y), 0};
+            copy.imageExtent = {x - start, 1, 1};
+            picture_overlay_spans_.push_back(copy);
+        }
+    }
+    if (picture_overlay_spans_.empty()) return;
+    vkCmdCopyBufferToImage(cmd_, picture_overlay_buffer_, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           std::uint32_t(picture_overlay_spans_.size()), picture_overlay_spans_.data());
+}
+
 void VulkanDisplay::DestroyPostImages() {
     if (!device_) return;
     if (post_in_view_) vkDestroyImageView(device_, post_in_view_, nullptr);
@@ -1720,6 +1811,7 @@ bool VulkanDisplay::FinishPresent(std::uint32_t index, VkImage source, std::uint
     RecordRecent(cmd_, source, width, height, 'f');
     vkCmdBlitImage(cmd_, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+    DrawPictureOverlay(target, x0, y0, dw, dh);
     DrawOverlay(target);
     Barrier(cmd_, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
             VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -2880,6 +2972,8 @@ VulkanDisplay::~VulkanDisplay() {
     if (crt_sampler_) vkDestroySampler(device_, crt_sampler_, nullptr);
     if (overlay_buffer_) vkDestroyBuffer(device_, overlay_buffer_, nullptr);
     if (overlay_memory_) vkFreeMemory(device_, overlay_memory_, nullptr);
+    if (picture_overlay_buffer_) vkDestroyBuffer(device_, picture_overlay_buffer_, nullptr);
+    if (picture_overlay_memory_) vkFreeMemory(device_, picture_overlay_memory_, nullptr);
     DestroySwapchain();
     if (device_) {
         for (int i = 0; i < kInFlight; ++i) {

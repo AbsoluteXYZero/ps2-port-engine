@@ -421,6 +421,13 @@ u64 GamePictureCount();
 /* A panel of text over the picture (a game's tool, its menu): the lines,
    the first a heading, one starting with '>' picked out; none when empty. */
 void SetWindowOverlay(const std::vector<std::string>& lines);
+/* A game's own element over the picture (a port's minimap): BGRA pixels at
+   the window's own pixels, in the picture's top right corner `margin` of its
+   height in from the edges, drawn where their alpha is not 0. None when
+   empty. PictureSizeOnScreen: the picture's size in the window's pixels as
+   last shown (false before one was) - what to draw such an element at. */
+void SetPictureOverlay(std::vector<u32> bgra, u32 width, u32 height, float margin);
+bool PictureSizeOnScreen(u32* width, u32* height);
 /* The PC settings panel (pc_menu.cpp): F1, or L3 + R3 on a controller, over
    any game - resolution, aspect, fullscreen, v-sync, frame pacing, the
    texture pack. UpdatePcMenu reads its keys (PumpWindow calls it); while it
@@ -565,6 +572,12 @@ InputDevice LastInputDevice(u64* frame = nullptr);
    each time the pad is read (once a frame, on the EE's thread, at the
    vertical blank): what the mouse means, say. */
 void SetPadHook(u16 (*hook)());
+/* Buttons (bit n: input n, libpad's order - 3 is Start) the game must not
+   see pressed for now - a port's moment a button would break; 0 to end it.
+   A press of one meanwhile reaches the game once the hold ends, for 6
+   frames (a quick tap is not lost). On port 0, after a replay's report: a
+   replay holds back the same. Digital bits only. */
+void SetPadWithheld(u16 buttons);
 /* --press: hold `button` (cross, start, up, ...) for 6 frames from `frame` -
    the player's, on port 0; `padN:button` scripted controller N's (from 1), a
    device of its own (HostDevices) a game can give a port (SetPortDevices). */

@@ -630,6 +630,22 @@ void SetWindowOverlay(const std::vector<std::string>& lines) {
     RefreshOverlay();
 }
 
+void SetPictureOverlay(std::vector<u32> bgra, u32 width, u32 height, float margin) {
+#ifdef PS2HOST_VULKAN
+    if (g_display) g_display->SetPictureOverlay(std::move(bgra), width, height, margin);
+#else
+    (void)bgra, (void)width, (void)height, (void)margin;
+#endif
+}
+
+bool PictureSizeOnScreen(u32* width, u32* height) {
+    *width = *height = 0;
+#ifdef PS2HOST_VULKAN
+    if (g_display) g_display->PictureSize(width, height);
+#endif
+    return *width != 0 && *height != 0;
+}
+
 void CountGamePicture() { g_game_pictures.fetch_add(1, std::memory_order_relaxed); }
 u64 GamePictureCount() { return g_game_pictures.load(std::memory_order_relaxed); }
 

@@ -114,6 +114,17 @@ public:
     virtual void SetOverlay(std::vector<std::uint32_t> pixels, std::uint32_t width, std::uint32_t height) {
         (void)pixels, (void)width, (void)height;
     }
+    /* A game's element over the picture (a minimap), in the picture's top
+       right corner, `margin` of the picture's height in from its edges: BGRA
+       pixels, rows top-down, at the window's own pixels; each row drawn only
+       where its alpha is not 0 (a round shape: no blending, a pixel is the
+       element's or the picture's). None when empty. */
+    virtual void SetPictureOverlay(std::vector<std::uint32_t> pixels, std::uint32_t width, std::uint32_t height,
+                                   float margin) {
+        (void)pixels, (void)width, (void)height, (void)margin;
+    }
+    /* The picture's size in the window's pixels as last shown (0 before). */
+    virtual void PictureSize(std::uint32_t* width, std::uint32_t* height) const { *width = *height = 0; }
     /* The window's title (taken up by the window's own thread, in Pump). */
     virtual void SetTitle(const std::string& title) { (void)title; }
     /* F12, or L3 with R3 on a controller, since the last call: a capture asked for. */
