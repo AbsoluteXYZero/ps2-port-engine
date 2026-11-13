@@ -665,6 +665,13 @@ void SetGpuPipelineHints(const u32* keys, std::size_t count);
    the GPU would draw, with its PRIM and its context's FRAME, TEX0 and ALPHA;
    false drops it. On the GS thread. Called as the game's overrides register. */
 void SetGpuDrawFilter(bool (*keep)(u64 prim, u64 frame, u64 tex0, u64 alpha));
+/* A game's own change to where the GPU draws a primitive (a PC option: a
+   HUD element made smaller): asked for every primitive the GPU draws, with
+   its PRIM, FRAME, TEX0, the first vertex's colour (RGBA, R in bits 0-7)
+   and its vertices' positions in the target's pixels (x, y pairs, `count`
+   of them), which it may move. On the GS thread. Called as the game's
+   overrides register. */
+void SetGpuVertexHook(void (*hook)(u64 prim, u64 frame, u64 tex0, u32 rgba, float* xy, std::size_t count));
 void AdvanceClock(u64 ns);
 /* Run the INTC handlers for `cause`, if it is enabled (threads.cpp). */
 void RaiseIntc(u32 cause);

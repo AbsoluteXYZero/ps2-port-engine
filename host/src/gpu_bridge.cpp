@@ -80,10 +80,14 @@ namespace ps2host {
 namespace {
 std::vector<u32> g_pipeline_hints;      // SetGpuPipelineHints
 bool (*g_draw_filter)(u64 prim, u64 frame, u64 tex0, u64 alpha) = nullptr;   // SetGpuDrawFilter
+void (*g_vertex_hook)(u64 prim, u64 frame, u64 tex0, u32 rgba, float* xy, std::size_t count) = nullptr;   // SetGpuVertexHook
 }  // namespace
 
 void SetGpuPipelineHints(const u32* keys, std::size_t count) { g_pipeline_hints.assign(keys, keys + count); }
 void SetGpuDrawFilter(bool (*keep)(u64 prim, u64 frame, u64 tex0, u64 alpha)) { g_draw_filter = keep; }
+void SetGpuVertexHook(void (*hook)(u64 prim, u64 frame, u64 tex0, u32 rgba, float* xy, std::size_t count)) {
+    g_vertex_hook = hook;
+}
 
 #if PS2HOST_VULKAN
 
@@ -1756,6 +1760,20 @@ void OnDraw(const gs::Gs::DrawCall& call) {
     bool gouraud = (call.prim >> 3) & 1;
     const std::size_t n = Triangles(call, fst, tw, th, v, &gouraud);
     if (!n) return;
+    // A game's own move of the vertices (SetGpuVertexHook).
+    if (g_vertex_hook) {
+        float xy[12];
+        for (std::size_t i = 0; i < n; ++i) {
+            xy[2 * i] = v[i].x;
+            xy[2 * i + 1] = v[i].y;
+        }
+        const u32 rgba = u32(v[0].r) | u32(v[0].g) << 8 | u32(v[0].b) << 16 | u32(v[0].a) << 24;
+        g_vertex_hook(call.prim, c.frame, c.tex0, rgba, xy, n);
+        for (std::size_t i = 0; i < n; ++i) {
+            v[i].x = xy[2 * i];
+            v[i].y = xy[2 * i + 1];
+        }
+    }
     // The vertices' extremes, then rounded once (floor, ceil and the clamp
     // keep order: the same bounds as rounding each vertex).
     float low_x = float(frame_width), high_x = 0, low_y = float(frame_height), high_y = 0;
