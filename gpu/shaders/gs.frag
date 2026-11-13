@@ -248,16 +248,39 @@ vec4 ReplacedLevel(vec2 r, int n, bool linear) {
     return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 }
 
-// `r`: where in level 0's texels; `footprint`: its derivatives' larger length.
-vec4 ReplacedSample(vec2 r, float footprint) {
-    const uint m = p.bilinear;
-    const bool linear = (m & 2u) == 0u ? (m & 1u) != 0u : ((m >> 8) & 1u) != 0u || ((m >> 5) & 7u) >= 4u;
+// One sample at `r` (level 0's texels) for a footprint that long, unrounded.
+vec4 ReplacedAt(vec2 r, float footprint, bool linear) {
     const int last = int((p.tex_format >> 9) & 7u);
     const float lod = clamp(log2(max(footprint, 1e-6)), 0.0, float(last));
     const int n = int(floor(lod));
     const vec4 c0 = ReplacedLevel(r, n, linear);
-    if (!linear || n >= last || lod == float(n)) return floor(c0 + 0.5);
-    return floor(mix(c0, ReplacedLevel(r, n + 1, linear), lod - float(n)) + 0.5);
+    if (!linear || n >= last || lod == float(n)) return c0;
+    return mix(c0, ReplacedLevel(r, n + 1, linear), lod - float(n));
+}
+
+// `r`: where in level 0's texels; `dx`, `dy`: its derivatives. Anisotropic
+// (log2 of the most samples in tex_format's bits 12-14, SetReplacementAnisotropy):
+// samples spread along the longer derivative, each from the level the
+// shorter asks for - a surface at a slant or far away no longer takes the
+// blurred level its longer side alone would pick. Off: the longer side's.
+vec4 ReplacedSample(vec2 r, vec2 dx, vec2 dy) {
+    const uint m = p.bilinear;
+    const bool linear = (m & 2u) == 0u ? (m & 1u) != 0u : ((m >> 8) & 1u) != 0u || ((m >> 5) & 7u) >= 4u;
+    const float length_x = length(dx);
+    const float length_y = length(dy);
+    const float major = max(length_x, length_y);
+    const float minor = max(min(length_x, length_y), 1e-6);
+    const float most = float(1u << ((p.tex_format >> 12) & 7u));
+    const float count = clamp(ceil(major / minor), 1.0, most);
+    if (count <= 1.0) return floor(ReplacedAt(r, major, linear) + 0.5);
+    const vec2 axis = length_x >= length_y ? dx : dy;
+    const int samples = int(count);
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < samples; ++i) {
+        const float along = (float(i) + 0.5) / count - 0.5;
+        sum += ReplacedAt(r + axis * along, major / count, linear);
+    }
+    return floor(sum / count + 0.5);
 }
 
 // TEX1's mipmapping (GsDrawState::mip, in p.bilinear): the GS's LOD from the
@@ -319,7 +342,7 @@ void main() {
             const vec2 k = vec2(ReplacedSize(0)) / vec2(TextureSize());
             const vec2 r = coordinate.xy / coordinate.z * vec2(TextureSize()) * k;
             const vec2 dx = dFdx(r), dy = dFdy(r);
-            t = ReplacedSample(uv * k, sqrt(max(dot(dx, dx), dot(dy, dy))));
+            t = ReplacedSample(uv * k, dx, dy);
         } else {
             t = Sample(uv);
         }

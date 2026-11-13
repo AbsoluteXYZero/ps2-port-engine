@@ -2537,6 +2537,14 @@ bool StartGpuRenderer(std::string* error, GpuMode mode, bool show) {
     const bool player = std::getenv("PS2HOST_PLAYER_SESSION") != nullptr;
     if (!SettingsPath().empty() && (!VirtualClock() || player))
         ps2gpu::SetPipelineCacheDir(std::filesystem::path(SettingsPath()).parent_path().u8string(), !VirtualClock());
+    // The "anisotropic" setting (off, 2x, 4x, 8x, 16x; 16x unless the player
+    // chose): texture pack replacements filtered along a slant. Without a
+    // pack nothing changes.
+    {
+        const std::string anisotropic = Setting("anisotropic", "16x");
+        const unsigned samples = anisotropic == "off" ? 1u : unsigned(std::strtoul(anisotropic.c_str(), nullptr, 10));
+        ps2gpu::SetReplacementAnisotropy(samples ? samples : 1u);
+    }
     bridge.renderer = ps2gpu::CreateGsRenderer(*device, error);
     if (!bridge.renderer) return false;
     // Vulkan's recording on a thread of its own, beside the GS thread's

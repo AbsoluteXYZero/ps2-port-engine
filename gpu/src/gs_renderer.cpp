@@ -1811,6 +1811,7 @@ void VulkanGsRenderer::SetScale(std::uint32_t scale) {
 namespace {
 std::string g_pipeline_cache_dir;       // SetPipelineCacheDir
 bool g_pipeline_background = true;      // ...its `background`
+std::uint32_t g_anisotropy_log2 = 0;    // SetReplacementAnisotropy: log2 of its samples
 std::vector<std::uint32_t> g_pipeline_hints;    // SetPipelineHints
 std::string CacheFile(const char* name) { return g_pipeline_cache_dir + "/" + name; }
 }  // namespace
@@ -3023,6 +3024,8 @@ void VulkanGsRenderer::Flush() {
     params.tw = state_.tw;
     params.th = state_.th;
     params.tex_format = source ? state_.tex_format : texture->replaced;     // gs.frag's Replaced
+    // A replacement's anisotropic samples, log2 in bits 12-14 (gs.frag's ReplacedSample).
+    if (!source && (texture->replaced & 0x100u)) params.tex_format |= g_anisotropy_log2 << 12;
     params.texa = (state_.ta0 & 0xFFu) | (state_.ta1 & 0xFFu) << 8 | (state_.aem ? 1u : 0u) << 16;
     params.image_size = (bound->pw() & 0xFFFFu) | bound->ph() << 16;
     params.scale = source ? source->scale : 1;
@@ -3524,6 +3527,11 @@ std::string SubmitStats() {
 void SetPipelineCacheDir(const std::string& dir, bool background) {
     g_pipeline_cache_dir = dir;
     g_pipeline_background = background;
+}
+void SetReplacementAnisotropy(unsigned samples) {
+    unsigned log2 = 0;
+    while (log2 < 4 && (2u << log2) <= samples) ++log2;
+    g_anisotropy_log2 = log2;
 }
 void SetPipelineHints(const std::uint32_t* keys, std::size_t count) { g_pipeline_hints.assign(keys, keys + count); }
 
