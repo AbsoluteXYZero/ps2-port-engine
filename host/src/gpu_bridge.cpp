@@ -1716,6 +1716,14 @@ bool Shuffle(Bridge& s, const gs::Gs::DrawCall& call, const gs::Context& c, u32 
     return true;
 }
 
+/* A 24-bit target drawn as the 32-bit image over the same memory (OnDraw):
+   the PSM its image goes by - for the displayed buffer's lookups too. */
+bool ShareCt24() {
+    static const bool share = !(std::getenv("PS2HOST_GPU_CT24_SHARE") && std::getenv("PS2HOST_GPU_CT24_SHARE")[0] == '0');
+    return share;
+}
+u32 ImagePsm(u32 psm) { return ShareCt24() && psm == gs::PSMCT24 ? u32(gs::PSMCT32) : psm; }
+
 void OnDraw(const gs::Gs::DrawCall& call) {
     // Timed only past the fast path below: two clock reads a primitive were
     // a twentieth of the GS thread.
@@ -1841,6 +1849,16 @@ void OnDraw(const gs::Gs::DrawCall& call) {
     state.fbp = Bits(c.frame, 0, 9);
     state.fbw = std::max(1u, Bits(c.frame, 16, 6));
     state.psm = frame_psm;
+    // A 24-bit target is the 32-bit one over the same memory with its alpha
+    // byte left alone: drawn as that, the alpha masked (and read as 0x80 in
+    // blending, below) - one image for both. Two images reloaded each other
+    // through memory, at 1x: Dirge of Cerberus draws its scene as both, ~9,000
+    // times in 2,400 frames, and gameplay at 3x came out as the PS2's 448 rows
+    // stretched. (PS2HOST_GPU_CT24_SHARE=0: two images, as before.)
+    if (ShareCt24() && frame_psm == gs::PSMCT24) {
+        state.psm = gs::PSMCT32;
+        state.fbmsk |= 0xFF000000u;
+    }
     state.fbmsk = u32(c.frame >> 32);
     state.width = frame_width;
     state.height = frame_height;
@@ -2046,7 +2064,7 @@ void OnDraw(const gs::Gs::DrawCall& call) {
     state.atst = Bits(c.test, 1, 3);
     state.aref = Bits(c.test, 4, 8);
     state.afail = Bits(c.test, 12, 2);
-    state.date = Bits(c.test, 14, 1) != 0 && state.psm != gs::PSMCT24;
+    state.date = Bits(c.test, 14, 1) != 0 && frame_psm != gs::PSMCT24;
     state.datm = Bits(c.test, 15, 1);
     state.blend = (call.prim >> 6) & 1;
     state.a = ps2gpu::BlendColour(std::min(2u, Bits(c.alpha, 0, 2)));
@@ -2054,6 +2072,12 @@ void OnDraw(const gs::Gs::DrawCall& call) {
     state.c = ps2gpu::BlendAlpha(std::min(2u, Bits(c.alpha, 4, 2)));
     state.d = ps2gpu::BlendColour(std::min(2u, Bits(c.alpha, 6, 2)));
     state.fix = Bits(c.alpha, 32, 8);
+    // A 24-bit target drawn as the 32-bit image (above): its alpha is 0x80
+    // to the blend, as the GS reads it (gs_draw.cpp), not the image's.
+    if (frame_psm == gs::PSMCT24 && state.psm == gs::PSMCT32 && state.c == ps2gpu::BlendAlpha::Dest) {
+        state.c = ps2gpu::BlendAlpha::Fix;
+        state.fix = 0x80;
+    }
     state.pabe = call.pabe;
     state.fog = (call.prim >> 5) & 1;
     state.fogcol = u32(call.fogcol & 0xFFFFFF);
@@ -2424,6 +2448,7 @@ void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
     display.SetFrameTag(EeFrames());                        // (the picture ring's frame for each)
     u32 fbp = 0, fbw = 0, psm = 0;
     if (g_bridge && gs::TheGs().Displayed(&fbp, &fbw, &psm)) {
+        psm = ImagePsm(psm);
         NoteShown(fbp);                                     // (FieldBlendRow: fields alternating)
         auto found = g_bridge->owned.find(std::make_tuple(fbp, fbw, psm, false));
         std::uint64_t image = 0;
@@ -2601,6 +2626,7 @@ bool StartGpuRenderer(std::string* error, GpuMode mode, bool show) {
         SetPictureSource([](std::vector<u32>* pixels, u32* width, u32* height) {
             u32 fbp = 0, fbw = 0, psm = 0;
             if (!g_bridge || !gs::TheGs().Displayed(&fbp, &fbw, &psm)) return false;
+            psm = ImagePsm(psm);
             if (g_bridge->primary) {
                 auto found = g_bridge->owned.find(std::make_tuple(fbp, fbw, psm, false));
                 if (found == g_bridge->owned.end() || found->second.stale) return false;
@@ -2681,6 +2707,7 @@ std::string GpuCaptureScreen(const std::string& dir) {
     Bridge& s = *g_bridge;
     u32 fbp = 0, fbw = 0, psm = 0;
     gs::TheGs().Displayed(&fbp, &fbw, &psm);
+    psm = ImagePsm(psm);
     std::vector<u32> pixels;
     u32 w = 0, h = 0;
     char text[160];
