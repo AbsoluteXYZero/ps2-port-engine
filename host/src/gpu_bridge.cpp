@@ -79,9 +79,11 @@ namespace ps2host {
 
 namespace {
 std::vector<u32> g_pipeline_hints;      // SetGpuPipelineHints
+bool (*g_draw_filter)(u64 prim, u64 frame, u64 tex0, u64 alpha) = nullptr;   // SetGpuDrawFilter
 }  // namespace
 
 void SetGpuPipelineHints(const u32* keys, std::size_t count) { g_pipeline_hints.assign(keys, keys + count); }
+void SetGpuDrawFilter(bool (*keep)(u64 prim, u64 frame, u64 tex0, u64 alpha)) { g_draw_filter = keep; }
 
 #if PS2HOST_VULKAN
 
@@ -1723,6 +1725,7 @@ void OnDraw(const gs::Gs::DrawCall& call) {
     if (type == 7) return;
     if (!s.primary && type < 3) return;                 // the shadow compares what it has always drawn
     const gs::Context& c = *call.context;
+    if (g_draw_filter && !g_draw_filter(call.prim, c.frame, c.tex0, c.alpha)) return;   // SetGpuDrawFilter
     if (g_present_waits) {
         u32 fbp = 0, fbw = 0, psm = 0;
         if (!gs::TheGs().Displayed(&fbp, &fbw, &psm) || Bits(c.frame, 0, 9) != fbp) PresentWaiting();

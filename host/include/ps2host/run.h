@@ -660,6 +660,11 @@ bool FramePacingDefault();
    the background - none made in the middle of a player's first race
    (ps2gpu::SetPipelineHints). Called as the game's overrides register. */
 void SetGpuPipelineHints(const u32* keys, std::size_t count);
+/* A game's own choice of GS draws the GPU leaves out (a PC option: a
+   full-screen effect the player can turn off): asked for every primitive
+   the GPU would draw, with its PRIM and its context's FRAME, TEX0 and ALPHA;
+   false drops it. On the GS thread. Called as the game's overrides register. */
+void SetGpuDrawFilter(bool (*keep)(u64 prim, u64 frame, u64 tex0, u64 alpha));
 void AdvanceClock(u64 ns);
 /* Run the INTC handlers for `cause`, if it is enabled (threads.cpp). */
 void RaiseIntc(u32 cause);
