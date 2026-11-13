@@ -98,6 +98,7 @@ bool VulkanGpu::Init(std::string* error) {
     features.features.logicOp = supported.logicOp;      // FBMSK's partly masked channels
     logic_op = supported.logicOp == VK_TRUE;
     features.features.textureCompressionBC = supported.textureCompressionBC;     // texture packs' DDS
+    features.features.samplerAnisotropy = supported.samplerAnisotropy;           // ...filtered at a slant
     bc = supported.textureCompressionBC == VK_TRUE;
     features.pNext = &v13;
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};

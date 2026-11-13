@@ -259,28 +259,26 @@ vec4 ReplacedAt(vec2 r, float footprint, bool linear) {
 }
 
 // `r`: where in level 0's texels; `dx`, `dy`: its derivatives. Anisotropic
-// (log2 of the most samples in tex_format's bits 12-14, SetReplacementAnisotropy):
-// samples spread along the longer derivative, each from the level the
-// shorter asks for - a surface at a slant or far away no longer takes the
-// blurred level its longer side alone would pick. Off: the longer side's.
+// (tex_format's bits 12-14 not 0, SetReplacementAnisotropy), filtered as the
+// game asks (bilinear) and wrapping or clamping plainly: the GPU's own
+// trilinear, anisotropic filtering (the replacements' sampler) - a surface
+// at a slant or far away keeps its detail, at next to no cost. Otherwise
+// (region modes, nearest texels, or off): the level the footprint's longer
+// side asks for, texels addressed here.
 vec4 ReplacedSample(vec2 r, vec2 dx, vec2 dy) {
     const uint m = p.bilinear;
     const bool linear = (m & 2u) == 0u ? (m & 1u) != 0u : ((m >> 8) & 1u) != 0u || ((m >> 5) & 7u) >= 4u;
-    const float length_x = length(dx);
-    const float length_y = length(dy);
-    const float major = max(length_x, length_y);
-    const float minor = max(min(length_x, length_y), 1e-6);
-    const float most = float(1u << ((p.tex_format >> 12) & 7u));
-    const float count = clamp(ceil(major / minor), 1.0, most);
-    if (count <= 1.0) return floor(ReplacedAt(r, major, linear) + 0.5);
-    const vec2 axis = length_x >= length_y ? dx : dy;
-    const int samples = int(count);
-    vec4 sum = vec4(0.0);
-    for (int i = 0; i < samples; ++i) {
-        const float along = (float(i) + 0.5) / count - 0.5;
-        sum += ReplacedAt(r + axis * along, major / count, linear);
+    const bool anisotropic = ((p.tex_format >> 12) & 7u) != 0u;
+    if (anisotropic && linear && p.wms < 2u && p.wmt < 2u) {
+        const vec2 size = vec2(ReplacedSize(0));
+        vec2 at = r / size;
+        // CLAMP: within the texture's edge texels (the sampler wraps).
+        if (p.wms == 1u) at.x = clamp(at.x, 0.5 / size.x, 1.0 - 0.5 / size.x);
+        if (p.wmt == 1u) at.y = clamp(at.y, 0.5 / size.y, 1.0 - 0.5 / size.y);
+        return floor(textureGrad(texture_image, at, dx / size, dy / size) * 255.0 + 0.5);
     }
-    return floor(sum / count + 0.5);
+    const float footprint = sqrt(max(dot(dx, dx), dot(dy, dy)));
+    return floor(ReplacedAt(r, footprint, linear) + 0.5);
 }
 
 // TEX1's mipmapping (GsDrawState::mip, in p.bilinear): the GS's LOD from the

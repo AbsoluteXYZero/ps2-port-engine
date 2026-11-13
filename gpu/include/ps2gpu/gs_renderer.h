@@ -341,10 +341,9 @@ std::unique_ptr<GsRenderer> CreateGsRenderer(Gpu& gpu, std::string* error);
    pictures stay exact). */
 void SetPipelineCacheDir(const std::string& dir, bool background = true);
 /* Anisotropic filtering of texture pack replacements (gs.frag's
-   ReplacedSample): up to `samples` (1, 2, 4, 8 or 16; 1 is off) along a
-   pixel's longer footprint, the level picked by its shorter one - surfaces
-   far away or at a slant stay sharp. The GS's own textures keep the GS's
-   LOD. Called before the renderer is made. */
+   ReplacedSample): the GPU's own, up to `samples` (1, 2, 4, 8 or 16; 1 is
+   off) - surfaces far away or at a slant stay sharp. The GS's own textures
+   keep the GS's LOD. Called before the renderer is made (its sampler). */
 void SetReplacementAnisotropy(unsigned samples);
 /* Pipelines a game is known to draw with (keys as gpu_pipelines.txt has
    them), made by the renderer's worker from the start as the last runs'

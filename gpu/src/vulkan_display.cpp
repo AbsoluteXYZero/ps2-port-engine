@@ -631,6 +631,7 @@ bool VulkanDisplay::Init(const char* title, int width, int height) {
     features.features.dualSrcBlend = supported.dualSrcBlend;
     features.features.logicOp = supported.logicOp;
     features.features.textureCompressionBC = supported.textureCompressionBC;     // texture packs' DDS
+    features.features.samplerAnisotropy = supported.samplerAnisotropy;           // ...filtered at a slant
     features.pNext = &v13;
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &features;

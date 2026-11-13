@@ -107,6 +107,8 @@ struct FragmentParams {
                                 // 8-15: a sprite on a target drawn larger, the target's scale (0: none)
 };
 constexpr std::uint32_t kFragmentOffset = 16;
+constexpr int kReplacementSampler = 8;  // samplers_: texture pack replacements' (trilinear, anisotropic)
+std::uint32_t g_anisotropy_log2 = 0;    // SetReplacementAnisotropy: log2 of its samples
 
 /* gs.frag's kFeatures: what a draw with these parameters may use (each bit
    as the shader has it), for a pipeline made without the rest. Kept in a
@@ -161,7 +163,7 @@ constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
 
 struct Texture {
     Image image;
-    VkDescriptorSet sets[8] = {};       /* by sampler */
+    VkDescriptorSet sets[9] = {};       /* by sampler */
     /* A texture drawn as a texture pack's replacement (UseReplacement): its
        id, 0 for none. A replacement itself (replacements_): gs.frag's
        tex_format for it - bit 8, levels - 1 in bits 9-11 - when it was last
@@ -599,7 +601,7 @@ private:
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     bool keep_colour_ = false;      /* ReloadKeepsColour */
-    VkSampler samplers_[8] = {};    /* bilinear << 2 | clamp_s << 1 | clamp_t */
+    VkSampler samplers_[9] = {};    /* bilinear << 2 | clamp_s << 1 | clamp_t; 8: replacements' (kReplacementSampler) */
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     std::map<std::uint32_t, VkPipeline> pipelines_;
     std::uint32_t last_pipeline_key_ = ~0u;
@@ -1037,6 +1039,26 @@ bool VulkanGsRenderer::Init(std::string* error) {
         sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sci.maxLod = 0.0f;
         vkCreateSampler(g_.device, &sci, nullptr, &samplers_[i]);
+    }
+    // Texture pack replacements (gs.frag's ReplacedSample, its hardware path):
+    // trilinear, wrapping, and the GPU's own anisotropic filtering at the
+    // player's level - per pixel it costs next to nothing, where the shader's
+    // own samples (16 trilinear ones by hand) halved the frame rate at 4x.
+    {
+        VkPhysicalDeviceFeatures supported{};
+        vkGetPhysicalDeviceFeatures(g_.gpu, &supported);
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(g_.gpu, &properties);
+        const float wanted = float(1u << g_anisotropy_log2);
+        VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sci.addressModeU = sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.maxLod = VK_LOD_CLAMP_NONE;
+        sci.anisotropyEnable = supported.samplerAnisotropy && wanted > 1.0f ? VK_TRUE : VK_FALSE;
+        sci.maxAnisotropy = std::min(wanted, properties.limits.maxSamplerAnisotropy);
+        vkCreateSampler(g_.device, &sci, nullptr, &samplers_[kReplacementSampler]);
     }
     VkPushConstantRange push[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 12},
                                    {VK_SHADER_STAGE_FRAGMENT_BIT, kFragmentOffset, sizeof(FragmentParams)}};
@@ -1811,7 +1833,6 @@ void VulkanGsRenderer::SetScale(std::uint32_t scale) {
 namespace {
 std::string g_pipeline_cache_dir;       // SetPipelineCacheDir
 bool g_pipeline_background = true;      // ...its `background`
-std::uint32_t g_anisotropy_log2 = 0;    // SetReplacementAnisotropy: log2 of its samples
 std::vector<std::uint32_t> g_pipeline_hints;    // SetPipelineHints
 std::string CacheFile(const char* name) { return g_pipeline_cache_dir + "/" + name; }
 }  // namespace
@@ -2926,8 +2947,9 @@ void VulkanGsRenderer::Flush() {
             }
         }
     }
-    // The shader addresses and filters texels itself (texelFetch), as the GS does.
-    const int sampler = 3;
+    // The shader addresses and filters texels itself (texelFetch), as the GS
+    // does - but for a replacement, which may take the hardware's filtering.
+    const int sampler = texture->replaced & 0x100u ? kReplacementSampler : 3;
     VkDescriptorSet set = SetFor(*texture, sampler);
     // Render to texture: the target itself, or a copy when it is also drawn into.
     Image* source = nullptr;
