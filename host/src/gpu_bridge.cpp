@@ -2494,17 +2494,15 @@ void PresentGpuPicture(ps2gpu::Display& display, u64 due_ns) {
     if (picture) display.Present(pixels.data(), w, h);
 }
 
-/* The texture pack (texture_pack.h): the "texture pack" folder beside the PC
-   settings - the release's own folder - or the "texture_pack_dir" setting's,
-   or PS2HOST_TEXTURE_PACK's; on unless "texture_pack" is off (Tab). Not for a
-   scripted run (no PC settings): it draws the game's own textures. */
+/* The texture pack (texture_pack.h): the folder the player chose (the
+   "texture_pack_dir" setting: a launcher's or the settings file's), or
+   PS2HOST_TEXTURE_PACK's (tests); on unless "texture_pack" is off (Tab).
+   None chosen, none used: no folder is looked for by itself - the player
+   says where a pack is. Not for a scripted run (no PC settings): it draws
+   the game's own textures. */
 void OpenTexturePack() {
-    namespace fs = std::filesystem;
     std::string dir = std::getenv("PS2HOST_TEXTURE_PACK") ? std::getenv("PS2HOST_TEXTURE_PACK") : "";
-    if (dir.empty() && !SettingsPath().empty()) {
-        dir = Setting("texture_pack_dir");
-        if (dir.empty()) dir = (fs::path(SettingsPath()).parent_path() / "texture pack").u8string();
-    }
+    if (dir.empty() && !SettingsPath().empty()) dir = Setting("texture_pack_dir");
     if (dir.empty()) return;
     texture_pack::SetEnabled(SettingOn("texture_pack", true));
     texture_pack::SetBlockCompression(g_bridge->renderer->BlockCompression());

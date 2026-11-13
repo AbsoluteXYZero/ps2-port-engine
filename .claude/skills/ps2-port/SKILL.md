@@ -163,8 +163,9 @@ picks a refresh that is a multiple of 60), vsync and frame pacing, the
 internal resolution, settings kept in `pc_settings.ini` (`ps2host/settings.h`),
 the disc picker on first start, a memory card folder, rumble, the mouse
 (`TakeHostMouse`, `SetHostCursor`, `SetPadHook`), a log beside the executable,
-PCSX2 texture packs (`ps2host/texture_pack.h`: the "texture pack" folder
-beside the settings, PCSX2's XXH3 names, DDS kept block-compressed on the GPU,
+PCSX2 texture packs (`ps2host/texture_pack.h`: only the folder the player
+chose, the `texture_pack_dir` setting - none is looked for by itself -,
+PCSX2's XXH3 names, DDS kept block-compressed on the GPU,
 Tab toggles; scripted runs never load one - test with `PS2HOST_TEXTURE_PACK`
 and `--real-time-from`; `PS2HOST_TEXTURE_DUMP=<folder>` writes each texture
 once, named as a pack file for it would be), the game's own replacements at
