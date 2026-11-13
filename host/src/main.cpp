@@ -167,6 +167,9 @@ std::vector<std::string> PlayArguments(const char* self) {
     // its start, into recordings/<date-time>/: any bug met is replayed
     // exactly, after the fact (--virtual-time --replay-input, from those
     // copies). The newest 10 are kept.
+    // A player's session (not a scripted run): it keeps the GPU's pipeline
+    // cache beside the settings, recorded or not (gpu_bridge.cpp).
+    _putenv_s("PS2HOST_PLAYER_SESSION", "1");
     if (ps2host::SettingOn("record_play", true)) {
         namespace fs = std::filesystem;
         std::error_code error;

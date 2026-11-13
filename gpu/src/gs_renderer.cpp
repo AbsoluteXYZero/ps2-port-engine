@@ -1810,6 +1810,7 @@ void VulkanGsRenderer::SetScale(std::uint32_t scale) {
 
 namespace {
 std::string g_pipeline_cache_dir;       // SetPipelineCacheDir
+bool g_pipeline_background = true;      // ...its `background`
 std::vector<std::uint32_t> g_pipeline_hints;    // SetPipelineHints
 std::string CacheFile(const char* name) { return g_pipeline_cache_dir + "/" + name; }
 }  // namespace
@@ -1839,7 +1840,10 @@ void VulkanGsRenderer::OpenPipelineCache() {
    does not wait for) rather than when a race first needs one. */
 void VulkanGsRenderer::WarmPipelines() {
     if (g_pipeline_cache_dir.empty()) return;
-    async_pipelines_ = true;            // (a run that keeps a cache is a player's)
+    // A run that keeps a cache is a player's: a missing pipeline made in the
+    // background, unless its pictures must stay exact (a recorded session).
+    // The known ones are made by the worker from the start either way.
+    async_pipelines_ = g_pipeline_background;
     std::ifstream in(CacheFile("gpu_pipelines.txt"));
     std::string word;
     std::vector<std::uint32_t> keys;
@@ -3517,7 +3521,10 @@ std::string SubmitStats() {
     return out;
 }
 
-void SetPipelineCacheDir(const std::string& dir) { g_pipeline_cache_dir = dir; }
+void SetPipelineCacheDir(const std::string& dir, bool background) {
+    g_pipeline_cache_dir = dir;
+    g_pipeline_background = background;
+}
 void SetPipelineHints(const std::uint32_t* keys, std::size_t count) { g_pipeline_hints.assign(keys, keys + count); }
 
 std::unique_ptr<GsRenderer> CreateGsRenderer(Gpu& gpu, std::string* error) {

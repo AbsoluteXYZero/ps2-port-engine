@@ -335,8 +335,11 @@ std::unique_ptr<GsRenderer> CreateGsRenderer(Gpu& gpu, std::string* error);
    settings'), for its pipeline cache (gpu_pipeline_cache.bin) and the
    pipelines the game has drawn with (gpu_pipelines.txt) - made again at the
    start, from the cache, so none is built in the middle of a race. Set
-   before CreateGsRenderer; "" (a scripted run) keeps nothing. */
-void SetPipelineCacheDir(const std::string& dir);
+   before CreateGsRenderer; "" (a scripted run) keeps nothing. `background`:
+   a pipeline a draw lacks is made by a worker while a stand-in draws
+   (real-time play); false, made on the spot (a recorded session's
+   pictures stay exact). */
+void SetPipelineCacheDir(const std::string& dir, bool background = true);
 /* Pipelines a game is known to draw with (keys as gpu_pipelines.txt has
    them), made by the renderer's worker from the start as the last runs'
    are - a player's first run then makes none in the middle of a race. Keys

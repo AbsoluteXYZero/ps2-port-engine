@@ -2525,8 +2525,15 @@ bool StartGpuRenderer(std::string* error, GpuMode mode, bool show) {
     // The pipeline cache beside the PC settings - a player's only: a scripted
     // run's settings are beside its memory card, in %TEMP% (what every
     // game's runs there would share), and it makes every pipeline at once.
-    if (!SettingsPath().empty() && !VirtualClock())
-        ps2gpu::SetPipelineCacheDir(std::filesystem::path(SettingsPath()).parent_path().u8string());
+    // A player's recorded session (record_play: the virtual clock) keeps it
+    // too - without it every new pipeline was made on the spot and never
+    // remembered: DoC's first texture-pack session stalled 360 ms on two,
+    // and would at every recorded session. There the pipelines a draw lacks
+    // are still made on the spot (background false), never stood in for:
+    // its pictures stay exact.
+    const bool player = std::getenv("PS2HOST_PLAYER_SESSION") != nullptr;
+    if (!SettingsPath().empty() && (!VirtualClock() || player))
+        ps2gpu::SetPipelineCacheDir(std::filesystem::path(SettingsPath()).parent_path().u8string(), !VirtualClock());
     bridge.renderer = ps2gpu::CreateGsRenderer(*device, error);
     if (!bridge.renderer) return false;
     // Vulkan's recording on a thread of its own, beside the GS thread's
