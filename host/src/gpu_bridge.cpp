@@ -917,10 +917,27 @@ bool SampledPages(const Owned& o, u64 clamp, u32 tw, u32 th, const ps2gpu::GsVer
    date (Use) only if what it lacks lies there - changed under it since it
    was loaded, or drawn by another image the GPU has not written back. */
 void Sample(Bridge& b, Owned& o, const Pages& pages) {
+    // [ZeroLabs 2026-11-14] The rows the draw samples: the image grows to
+    // them, so what lies there is brought up to date too. Sampled as 1 row,
+    // an image's known end stayed where its own drawing had left it, and
+    // rows past it went unchecked: DoC's screen blend reads 0x160 512 wide
+    // over 448 rows - past its rows 224 the depth buffer at 0x198, drawn
+    // each frame - and got rows the image had not reloaded since it was
+    // made (a band of old GPU memory across the picture).
+    u32 sampled_rows = 1;
+    const u32 first_page = o.begin / 32, fbw = std::max(1u, o.fbw), page_rows = Is16(o.psm) ? 64 : 32;
+    for (u32 page = 511; page >= first_page && page < 512; --page) {
+        if (!pages.test(page)) continue;
+        sampled_rows = ((page - first_page) / fbw + 1) * page_rows;
+        break;
+    }
+    sampled_rows = std::min(sampled_rows, std::max(1u, o.height));
+    const bool beyond_known_end = Blocks(o.fbp, o.fbw, o.psm, sampled_rows).second > o.end;
     bool needed = o.stale && (o.stale_pages & pages).any();
+    if (beyond_known_end && o.stale_beyond) needed = true;
     for (auto it = b.owned.begin(); !needed && it != b.owned.end(); ++it)
         needed = &it->second != &o && it->second.gpu_newer && (it->second.dirty_pages & pages).any();
-    if (needed) Use(b, o.fbp, o.fbw, o.psm, false, o.width, o.height, 1);   // sampling grows nothing
+    if (needed) Use(b, o.fbp, o.fbw, o.psm, false, o.width, o.height, sampled_rows);
 }
 
 /* A 64-bit hash of `size` bytes (a multiple of 8). Four independent lanes,
