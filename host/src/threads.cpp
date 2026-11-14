@@ -592,7 +592,13 @@ void VblankTimer() {
 // again, and the time they stand for (an iteration is some tens of
 // instructions; the EE runs about 300 million a second).
 constexpr s64 kSliceIterations = 20000;
-constexpr u64 kNsPerIteration = 50;
+// [ZeroLabs 2026-11-14] --iteration-ns (SetIterationNs): the time an
+// iteration stands for. 50 unless said: the runs recorded before it. A
+// recorded session (record_play) plays at 25: at 50, DoC's camera turns in
+// its first mission fell to 34-46 pictures a second where the same frames
+// in real time held 55-60; at 25, 60 (and the session kept real time).
+u64 g_iteration_ns = 50;
+u64 NsPerIteration() { return g_iteration_ns; }
 constexpr u64 kFrameNs = 16683333;          // NTSC, 59.94 Hz
 
 // Virtual time: whether the clock has reached the next vertical blank.
@@ -642,13 +648,13 @@ void LoopHead(lifted::Context& c, u32 address) {
     if (s.virtual_time && !s.delivery_requested) {
         // A slice ran: its time passes; what that time brings is delivered. In
         // an idle loop, the time to the next event passes at once.
-        u64 step = u64(kSliceIterations) * kNsPerIteration;
+        u64 step = u64(kSliceIterations) * NsPerIteration();
         if (idle) {
             u64 wait = s.next_vblank_ns > ClockNs() ? s.next_vblank_ns - ClockNs() : 0;
             const s64 timer = NanosToNextTimerEvent(), alarm = NanosToNextAlarm();
             if (timer >= 0) wait = std::min(wait, u64(timer));
             if (alarm >= 0) wait = std::min(wait, u64(alarm));
-            step = std::max<u64>(wait, u64(kIdleSliceIterations) * kNsPerIteration);
+            step = std::max<u64>(wait, u64(kIdleSliceIterations) * NsPerIteration());
         }
         AdvanceClock(step);
         GsStepSliceEnd();                   // --gs-step: a fence after what this slice sent the GS
@@ -1422,6 +1428,9 @@ u64 IdleNanoseconds() { return g_idle_ns.load(std::memory_order_relaxed); }
 void SetVif1Worker(bool on) { g_vif1_worker_wanted = on; }
 void SetRealTimeFrom(u64 frame) { g_real_time_from = frame; }
 void SetPaced(bool on) { g_paced = on; }
+void SetIterationNs(u64 ns) {
+    if (ns >= 1 && ns <= 1000) g_iteration_ns = ns;
+}
 bool Paced() { return g_paced; }
 
 void SetFastUntil(u64 frame, unsigned factor) {

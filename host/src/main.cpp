@@ -194,7 +194,10 @@ std::vector<std::string> PlayArguments(const char* self) {
         // they repeated too, but DoC's gameplay ran at 80% of full speed
         // (a session's 4850 frames: 101-105 s; --gs-step 86.8 s, 83.4 s
         // unrecorded). The flags beside the recording: a replay takes the same.
-        const std::vector<std::string> flags = {"--virtual-time", "--paced", "--gs-step"};
+        // [ZeroLabs 2026-11-14] --iteration-ns 25: the clock's EE as fast as
+        // a real-time session's - at the default 50 the first mission's camera
+        // turns drew 34-46 pictures a second where real time drew 55-60.
+        const std::vector<std::string> flags = {"--virtual-time", "--paced", "--gs-step", "--iteration-ns", "25"};
         arguments.insert(arguments.end(), flags.begin(), flags.end());
         arguments.insert(arguments.end(), {"--record-input", (session / "input.txt").string()});
         if (std::FILE* note = std::fopen((session / "flags.txt").string().c_str(), "w")) {

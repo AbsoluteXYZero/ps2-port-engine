@@ -1069,6 +1069,8 @@ int Main(int argc, char** argv) {
         else if (arg == "--record-input" && i + 1 < argc) options.record_input = argv[++i];
         else if (arg == "--replay-input" && i + 1 < argc) options.replay_input = argv[++i];
         else if (arg == "--paced") options.paced = true;
+        // [ZeroLabs 2026-11-14] The virtual clock's cost of a loop iteration.
+        else if (arg == "--iteration-ns" && i + 1 < argc) SetIterationNs(std::stoull(argv[++i]));
         else if (arg == "--real-time-from" && i + 1 < argc) {
             options.real_time_from = std::stoull(argv[++i]);
             SetRealTimeFrom(options.real_time_from);

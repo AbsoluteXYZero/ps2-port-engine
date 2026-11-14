@@ -604,6 +604,11 @@ bool ReplayInput(const std::string& path);
    display's, so a person can play it (and record it) at the game's speed. */
 void SetPaced(bool on);
 bool Paced();
+/* [ZeroLabs 2026-11-14] --iteration-ns N: under --virtual-time, the time one
+   loop iteration stands for (50 ns unless said; a slice is 20000). Lower,
+   the EE does more in a frame before the clock reaches the next blank. A
+   recording's flags.txt carries it: a replay must take the same. */
+void SetIterationNs(u64 ns);
 /* A game's own controls: the controller's state each pad read, before the
    game sees it - its buttons (DualShock 2 inputs, libpad's order) and their
    pressures to change as the filter likes; the keyboard and scripted presses
