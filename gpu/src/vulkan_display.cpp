@@ -2615,15 +2615,15 @@ bool VulkanDisplay::Pump() {
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
             (e.key.scancode == SDL_SCANCODE_F12 || e.key.scancode == SDL_SCANCODE_P))
             capture_ = true;
-        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_TAB) texture_pack_ = true;
+        // [ZeroLabs 2026-11-15] Tab toggles the texture pack, not with Alt
+        // held: switching windows (Alt+Tab) must not turn it off.
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_TAB &&
+            !(e.key.mod & SDL_KMOD_ALT))
+            texture_pack_ = true;
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_F1) fps_toggle_ = true;
-        if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
-            (e.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK || e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK)) {
-            SDL_Gamepad* pad = SDL_GetGamepadFromID(e.gbutton.which);
-            if (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK) &&
-                SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK))
-                capture_ = true;
-        }
+        // [ZeroLabs 2026-11-15] L3 + R3 no longer starts a capture: it is the
+        // PC settings panel's (pc_menu.cpp), and one press did both - a
+        // capture of every pass held Dirge of Cerberus for minutes.
         if (e.type == SDL_EVENT_MOUSE_MOTION) {
             MouseAt(e.motion.x, e.motion.y);
             std::lock_guard<std::mutex> hold(mouse_lock_);

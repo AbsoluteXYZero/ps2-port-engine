@@ -4,14 +4,20 @@
  * A port can put its PC settings in the game's own menus (Burnout 3's main
  * menu has PC SETTINGS); this panel is the engine's, for every port: the
  * settings the host itself applies, changed while the game runs and saved
- * with the PC settings (settings.h). While it is open the game gets no input.
+ * with the PC settings (settings.h). While it is open the game is held
+ * (PumpWindow) and gets no input.
+ *
+ * [ZeroLabs 2026-11-15] The keys that open it are settings (pc_menu_key,
+ * pc_menu_pad); a game adds its own rows (AddPcMenuRows).
  *
  *   Up / Down          choose
  *   Left / Right       change (Enter or Cross too)
  *   F9, Esc, Circle    close
  */
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <string>
 #include <vector>
 
@@ -78,31 +84,78 @@ const std::vector<Choice>& Choices() {
     return choices;
 }
 
-// The rows shown: a texture pack's only when one is loaded; then Close.
+// [ZeroLabs 2026-11-15] A game's own rows (AddPcMenuRows), numbered from
+// kGameRow in Rows() so that the host's keep their numbers.
+constexpr int kGameRow = 1000;
+
+std::vector<PcMenuRow>& GameRows() {
+    static std::vector<PcMenuRow> rows;
+    return rows;
+}
+
+bool IsGameRow(int which) { return which >= kGameRow; }
+
+// The rows shown: a texture pack's only when one is loaded; the game's;
+// then Close.
 std::vector<int> Rows() {
     std::vector<int> rows;
     const auto& c = Choices();
     for (int i = 0; i < int(c.size()); ++i)
         if (std::string(c[i].label) != "Texture pack" || texture_pack::Count()) rows.push_back(i);
+    for (int i = 0; i < int(GameRows().size()); ++i) rows.push_back(kGameRow + i);
     rows.push_back(-1);
     return rows;
 }
 
+// [ZeroLabs 2026-11-15] A row's label and its value as the panel says it.
+void RowText(int which, std::string* label, std::string* shown) {
+    if (IsGameRow(which)) {
+        const PcMenuRow& row = GameRows()[std::size_t(which - kGameRow)];
+        const std::string now = Setting(row.key, row.fallback);
+        *label = row.label;
+        *shown = now;
+        for (std::size_t i = 0; i < row.values.size(); ++i)
+            if (row.values[i] == now) *shown = row.shown[i];
+        return;
+    }
+    const Choice& c = Choices()[std::size_t(which)];
+    const std::string now = c.get();
+    *label = c.label;
+    *shown = now;
+    for (std::size_t i = 0; i < c.values.size(); ++i)
+        if (c.values[i] == now) *shown = c.shown[i];
+}
+
+// [ZeroLabs 2026-11-15] The key that opens and closes the panel, as the
+// panel's title names it (pc_menu_key).
+std::string ToggleKeyName() {
+    const std::string key = Setting("pc_menu_key", "f9");
+    if (key == "off") return "Esc";
+    std::string name = key;
+    for (char& letter : name) letter = char(std::toupper(static_cast<unsigned char>(letter)));
+    return name;
+}
+
 void Draw(bool force = false) {
-    std::vector<std::string> lines = {"PC SETTINGS   (F9 closes)"};
+    std::vector<std::string> lines = {"PC SETTINGS   (" + ToggleKeyName() + " closes; the game waits)"};
     const std::vector<int> rows = Rows();
+    // [ZeroLabs 2026-11-15] The value column past the longest label: no
+    // label is cut.
+    std::size_t column = 15;
+    for (int which : rows) {
+        if (which < 0) continue;
+        std::string label, shown;
+        RowText(which, &label, &shown);
+        column = (std::max)(column, label.size());     // (windows.h's max macro)
+    }
     for (int r = 0; r < int(rows.size()); ++r) {
         std::string text;
         if (rows[r] < 0) {
             text = "Close";
         } else {
-            const Choice& c = Choices()[rows[r]];
-            const std::string now = c.get();
-            std::string shown = now;
-            for (std::size_t i = 0; i < c.values.size(); ++i)
-                if (c.values[i] == now) shown = c.shown[i];
-            text = std::string(c.label) + std::string(16 - std::min<std::size_t>(15, std::string(c.label).size()), ' ') +
-                   "< " + shown + " >";
+            std::string label, shown;
+            RowText(rows[r], &label, &shown);
+            text = label + std::string(column + 1 - label.size(), ' ') + "< " + shown + " >";
         }
         lines.push_back((r == g_row ? "> " : "  ") + text);
     }
@@ -119,6 +172,18 @@ void Change(int step) {
     if (which < 0) {
         g_open = false;
         SetWindowOverlay({});
+        return;
+    }
+    // [ZeroLabs 2026-11-15] A game's row: its setting to the next value.
+    if (IsGameRow(which)) {
+        const PcMenuRow& row = GameRows()[std::size_t(which - kGameRow)];
+        const std::string now = Setting(row.key, row.fallback);
+        int at = 0;
+        for (int i = 0; i < int(row.values.size()); ++i)
+            if (row.values[std::size_t(i)] == now) at = i;
+        const int count = int(row.values.size());
+        if (count == 0) return;
+        SetSetting(row.key, row.values[std::size_t(((at + step) % count + count) % count)]);
         return;
     }
     const Choice& c = Choices()[which];
@@ -138,7 +203,14 @@ std::array<bool, kInputs> Held() {
     const bool focused = WindowFocused();
 #ifdef _WIN32
     auto key = [&](int vk) { return focused && HostKeyDown(vk); };
-    held[kToggle] = key(VK_F9);
+    // [ZeroLabs 2026-11-15] The opening key from the settings (pc_menu_key).
+    const std::string toggle_key = Setting("pc_menu_key", "f9");
+    int toggle_vk = 0;
+    if (toggle_key == "f9") toggle_vk = VK_F9;
+    if (toggle_key == "f8") toggle_vk = VK_F8;
+    if (toggle_key == "f10") toggle_vk = VK_F10;
+    if (toggle_key == "f11") toggle_vk = VK_F11;
+    held[kToggle] = toggle_vk != 0 && key(toggle_vk);
     held[kUp] = key(VK_UP);
     held[kDown] = key(VK_DOWN);
     held[kLeft] = key(VK_LEFT);
@@ -148,9 +220,16 @@ std::array<bool, kInputs> Held() {
 #endif
     HostPadState pad;
     if (focused && HostPad(&pad)) {
-        // DualShock 2 order: 1 L3, 2 R3, 4 up, 5 right, 6 down, 7 left, 13 circle, 14 cross.
+        // DualShock 2 order: 0 select, 1 L3, 2 R3, 3 start, 4 up, 5 right, 6 down, 7 left, 13 circle, 14 cross.
         auto button = [&](int bit) { return (pad.buttons >> bit) & 1; };
-        held[kToggle] = held[kToggle] || (button(1) && button(2));
+        // [ZeroLabs 2026-11-15] The opening buttons from the settings
+        // (pc_menu_pad).
+        const std::string combo = Setting("pc_menu_pad", "l3r3");
+        bool toggle_pad = false;
+        if (combo == "l3r3") toggle_pad = button(1) && button(2);
+        if (combo == "select_start") toggle_pad = button(0) && button(3);
+        if (combo == "select_l3") toggle_pad = button(0) && button(1);
+        held[kToggle] = held[kToggle] || toggle_pad;
         held[kUp] = held[kUp] || button(4);
         held[kDown] = held[kDown] || button(6);
         held[kLeft] = held[kLeft] || button(7);
@@ -166,7 +245,8 @@ std::array<bool, kInputs> Held() {
 std::vector<PcSetting> PcSettings() {
     std::vector<PcSetting> settings;
     for (int i : Rows()) {
-        if (i < 0) continue;
+        // [ZeroLabs 2026-11-15] A game's rows are the panel's only.
+        if (i < 0 || IsGameRow(i)) continue;
         const Choice& c = Choices()[std::size_t(i)];
         const std::string now = c.get();
         std::string value = now;
@@ -180,7 +260,8 @@ std::vector<PcSetting> PcSettings() {
 void StepPcSetting(int index, int step) {
     int n = 0;
     for (int i : Rows()) {
-        if (i < 0) continue;
+        // [ZeroLabs 2026-11-15] A game's rows are the panel's only.
+        if (i < 0 || IsGameRow(i)) continue;
         if (n++ != index) continue;
         const Choice& c = Choices()[std::size_t(i)];
         const std::string now = c.get();
@@ -227,6 +308,11 @@ void UpdatePcMenu() {
         g_releasing = any;
     }
     if (g_open) Draw();
+}
+
+// [ZeroLabs 2026-11-15] A game's own rows, after the host's.
+void AddPcMenuRows(const std::vector<PcMenuRow>& rows) {
+    for (const PcMenuRow& row : rows) GameRows().push_back(row);
 }
 
 }  // namespace ps2host

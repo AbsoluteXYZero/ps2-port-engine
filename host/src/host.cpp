@@ -701,6 +701,14 @@ public:
                     Dump(now);
                     continue;
                 }
+                // [ZeroLabs 2026-11-15] The PC settings panel holds the game:
+                // no frames then is not a hang.
+                if (PcMenuOpen()) {
+                    last = now;
+                    still = 0;
+                    pictures_still = 0;
+                    continue;
+                }
                 const u64 pictures = PicturesShown();
                 if (pictures != last_pictures || pictures == 0) {
                     last_pictures = pictures;

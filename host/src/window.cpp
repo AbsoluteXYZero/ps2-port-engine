@@ -18,6 +18,7 @@
 #include <memory>
 #include <string>
 #include <functional>
+#include <thread>
 #include <vector>
 
 #include "ps2host/gs.h"
@@ -478,6 +479,17 @@ bool PumpWindow() {
         KeepFullscreenSetting();
         if (g_display->TakeCapture()) RequestCapture();
         UpdatePcMenu();                     // F9: the PC settings panel (pc_menu.cpp)
+        // [ZeroLabs 2026-11-15] While the panel is open the game is held
+        // here (the EE's thread, at a blank): the window, the panel and its
+        // overlay go on, the game's state does not move. Its keys let go
+        // after it closes (PcMenuOpen until then), so none reach the game.
+        while (PcMenuOpen() && !g_closed && !VirtualClock()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            if (!g_display->Pump()) g_closed = true;
+            KeepFullscreenSetting();
+            UpdatePcMenu();
+            RefreshOverlay();
+        }
         // F1: the FPS counter on or off; its figure redrawn twice a second.
         static std::chrono::steady_clock::time_point fps_drawn{};
         const auto now = std::chrono::steady_clock::now();

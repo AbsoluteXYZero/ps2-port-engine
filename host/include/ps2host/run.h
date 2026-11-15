@@ -428,12 +428,26 @@ void SetWindowOverlay(const std::vector<std::string>& lines);
    last shown (false before one was) - what to draw such an element at. */
 void SetPictureOverlay(std::vector<u32> bgra, u32 width, u32 height, float margin);
 bool PictureSizeOnScreen(u32* width, u32* height);
-/* The PC settings panel (pc_menu.cpp): F1, or L3 + R3 on a controller, over
+/* The PC settings panel (pc_menu.cpp): F9, or L3 + R3 on a controller, over
    any game - resolution, aspect, fullscreen, v-sync, frame pacing, the
    texture pack. UpdatePcMenu reads its keys (PumpWindow calls it); while it
-   is open the game gets no input (PcMenuOpen). */
+   is open the game is held (PumpWindow does not return to it) and gets no
+   input (PcMenuOpen).
+   [ZeroLabs 2026-11-15] The keys that open it are settings: pc_menu_key
+   (f9, f8, f10, f11 or off) and pc_menu_pad (l3r3, select_start, select_l3
+   or off). */
 void UpdatePcMenu();
 bool PcMenuOpen();
+/* [ZeroLabs 2026-11-15] A game's own rows in the panel, after the host's:
+   each a setting of the PC settings by its key, its values as the setting
+   keeps them and as the panel says them, and its value when unset. The game
+   reads the setting itself (ps2host::Setting) whenever it needs it. */
+struct PcMenuRow {
+    std::string label, key;
+    std::vector<std::string> values, shown;
+    std::string fallback;
+};
+void AddPcMenuRows(const std::vector<PcMenuRow>& rows);
 /* The PC settings for a game's own menu (a port's PC SETTINGS screen): each
    one's short name and value in capitals (RESOLUTION, 2X) and a line of help;
    a texture pack's only when one is loaded. StepPcSetting changes the n-th to
