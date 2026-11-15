@@ -859,6 +859,11 @@ int Run(const Options& options) {
         const auto equals = setting.find('=');
         if (equals != std::string::npos) RunSetting(setting.substr(0, equals), setting.substr(equals + 1));
     }
+    // [ZeroLabs 2026-11-15] The recorder opened before the window: the
+    // window's title says "[REC]" only when InputRecording() is already true
+    // (it was opened after it, so the title never said so).
+    if (!options.record_input.empty() && !RecordInput(options.record_input))
+        std::fprintf(stderr, "--record-input: cannot write %s\n", options.record_input.c_str());
     if (options.window) OpenWindow(L"PS2 port", 1280, 896);      // or the game's title (SetGameTitle)
     iop::SetTrace(options.iop_trace);
     gs::TheGs().trace = options.gs_trace;
@@ -903,8 +908,7 @@ int Run(const Options& options) {
     for (const auto& press : options.presses)
         if (!ScriptPress(press.button, press.from, press.to, press.pressure))
             std::fprintf(stderr, "--press: no button %s\n", press.button.c_str());
-    if (!options.record_input.empty() && !RecordInput(options.record_input))
-        std::fprintf(stderr, "--record-input: cannot write %s\n", options.record_input.c_str());
+    // [ZeroLabs 2026-11-15] RecordInput moved above OpenWindow.
     if (!options.replay_input.empty() && !ReplayInput(options.replay_input))
         std::fprintf(stderr, "--replay-input: nothing to read in %s\n", options.replay_input.c_str());
     SetPaced(options.paced);

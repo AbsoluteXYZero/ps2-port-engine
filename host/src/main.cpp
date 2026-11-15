@@ -188,31 +188,31 @@ std::vector<std::string> PlayArguments(const char* self) {
             if (entry.is_directory()) old.push_back(entry.path());
         std::sort(old.begin(), old.end());
         for (std::size_t i = 0; i + 10 < old.size(); ++i) fs::remove_all(old[i], error);
-        // The GS on its own thread, its FINISH handed to the EE at fixed
-        // places (--gs-step): left to the machine's timing two runs part
-        // (the title by frame 680 or 683). On the EE's thread (--gs-inline)
-        // they repeated too, but DoC's gameplay ran at 80% of full speed
-        // (a session's 4850 frames: 101-105 s; --gs-step 86.8 s, 83.4 s
-        // unrecorded). The flags beside the recording: a replay takes the same.
-        // [ZeroLabs 2026-11-14] --iteration-ns 25: the clock's EE as fast as
-        // a real-time session's - at the default 50 the first mission's camera
-        // turns drew 34-46 pictures a second where real time drew 55-60.
-        const std::vector<std::string> flags = {"--virtual-time", "--paced", "--gs-step", "--iteration-ns", "25"};
-        arguments.insert(arguments.end(), flags.begin(), flags.end());
+        // [ZeroLabs 2026-11-15] A recorded session plays EXACTLY as a session
+        // not recorded: the same real-time clock, the same GS thread, the
+        // same sound - no timing flag of its own. The recorder only writes:
+        // the presses and the mouse by blank (input.txt), each blank's real
+        // time (frames.log), the card and the settings at the start. So a
+        // problem met while recording is a problem of the game, never of the
+        // recorder. The price: a replay (--virtual-time --gs-step) follows
+        // the same presses on the same blanks, but its pictures need not match
+        // the session's frame for frame - real time decides where the game
+        // drew. (Before: --virtual-time --paced --gs-step --iteration-ns 25,
+        // exact replays, but a different game loop - the clock fell behind
+        // in heavy places and the game and its sound played slower.)
         arguments.insert(arguments.end(), {"--record-input", (session / "input.txt").string()});
+        if (!std::getenv("PS2HOST_FRAME_LOG"))
+            _putenv_s("PS2HOST_FRAME_LOG", (session / "frames.log").string().c_str());
         if (std::FILE* note = std::fopen((session / "flags.txt").string().c_str(), "w")) {
-            for (const std::string& flag : flags) std::fprintf(note, "%s ", flag.c_str());
-            std::fputc('\n', note);
+            std::fprintf(note, "--virtual-time --gs-step \n");
             std::fclose(note);
         }
-        // [ZeroLabs 2026-11-15] The sound as in a session not recorded: the
-        // recorder's deeper ring (150 ms) and its stretch (up to 15% slower)
-        // are gone. They covered a paced clock falling behind real time,
-        // which played the game and its sound slower (Zero heard the pause
-        // menu stretched); the clock now keeps real time (threads.cpp,
-        // KeepRealTime). Replayed with the recorder's cost: 2 dropouts in
-        // 85 s, both at boot, at the usual 60 ms.
-        std::fprintf(stderr, "[port] recording this session (record_play): %s\n", session.string().c_str());
+        if (std::FILE* note = std::fopen((session / "real_time.txt").string().c_str(), "w")) {
+            std::fprintf(note, "Recorded in real time, as normal play. A replay follows the presses by blank; "
+                               "its pictures are close to the session's, not exact.\n");
+            std::fclose(note);
+        }
+        std::fprintf(stderr, "[port] recording this session (record_play, real time): %s\n", session.string().c_str());
     } else if (!std::getenv("PS2HOST_FRAME_LOG")) {
         // Not recorded: the frame log beside the executable all the same
         // (frames.log: each blank's real time, game pictures, GS busy), so a
