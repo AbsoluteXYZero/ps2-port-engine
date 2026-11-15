@@ -114,6 +114,11 @@ public:
     virtual void SetOverlay(std::vector<std::uint32_t> pixels, std::uint32_t width, std::uint32_t height) {
         (void)pixels, (void)width, (void)height;
     }
+    /* [ZeroLabs 2026-11-15] The last picture shown, shown again now (with the
+       overlay as it is now) - when no picture waits to be shown. For a game
+       held still (the PC settings panel open): no new picture comes, and
+       without this the panel's changes never reached the screen. */
+    virtual void ShowAgain() {}
     /* A game's element over the picture (a minimap), in the picture's top
        right corner, `margin` of the picture's height in from its edges: BGRA
        pixels, rows top-down, at the window's own pixels; each row drawn only

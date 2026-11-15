@@ -489,6 +489,10 @@ bool PumpWindow() {
             KeepFullscreenSetting();
             UpdatePcMenu();
             RefreshOverlay();
+            // [ZeroLabs 2026-11-15] The held game sends no new picture: the
+            // last one shown again, so the panel's changes reach the screen
+            // (before, they did only when the window lost and won focus).
+            g_display->ShowAgain();
         }
         // F1: the FPS counter on or off; its figure redrawn twice a second.
         static std::chrono::steady_clock::time_point fps_drawn{};

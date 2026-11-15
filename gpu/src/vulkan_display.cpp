@@ -481,6 +481,9 @@ private:
     std::condition_variable paced_wake_;
     std::deque<int> ready_;                 // pictures waiting to be shown, oldest first
     int taken_ = -1;                        // the one being shown
+    // [ZeroLabs 2026-11-15] The one shown last (ShowAgain), -1 before any.
+    int last_shown_ = -1;
+    void ShowAgain() override;
     bool stop_ = false;
     std::thread present_thread_;
     std::mutex present_lock_;               // the swapchain and cmds_: the present thread, or Present
@@ -2413,9 +2416,27 @@ void VulkanDisplay::PresentLoop() {
         {
             std::lock_guard<std::mutex> hold(paced_lock_);
             taken_ = -1;
+            // [ZeroLabs 2026-11-15] Kept for ShowAgain.
+            last_shown_ = slot;
         }
         paced_wake_.notify_all();
     }
+}
+
+// [ZeroLabs 2026-11-15] The last picture queued again, due now: its slot
+// still holds it (a slot is written again only for a new picture, and none
+// comes while the game is held) and FinishPresent draws the overlay as it is
+// now. Only when nothing waits or is being shown, so a new picture is never
+// held back.
+void VulkanDisplay::ShowAgain() {
+    {
+        std::lock_guard<std::mutex> hold(paced_lock_);
+        if (stop_ || last_shown_ < 0 || taken_ >= 0 || !ready_.empty()) return;
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        paced_[last_shown_].due_ns = std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+        ready_.push_back(last_shown_);
+    }
+    paced_wake_.notify_all();
 }
 
 bool VulkanDisplay::Submit(std::uint32_t index) {
