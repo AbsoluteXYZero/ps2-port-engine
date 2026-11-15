@@ -481,8 +481,15 @@ private:
     std::condition_variable paced_wake_;
     std::deque<int> ready_;                 // pictures waiting to be shown, oldest first
     int taken_ = -1;                        // the one being shown
-    // [ZeroLabs 2026-11-15] The one shown last (ShowAgain), -1 before any.
+    // [ZeroLabs 2026-11-15] The one shown last (ShowAgain), -1 before any
+    // and after a picture shown without pacing.
     int last_shown_ = -1;
+    // [ZeroLabs 2026-11-15] The last picture shown without pacing
+    // (PresentImage: the renderer's own image, no copy kept), for ShowAgain:
+    // 0 when the last one was not (a CPU picture, or a paced one).
+    std::uint64_t direct_image_ = 0;
+    int direct_layout_ = 0;
+    std::uint32_t direct_width_ = 0, direct_height_ = 0;
     void ShowAgain() override;
     bool stop_ = false;
     std::thread present_thread_;
@@ -1824,6 +1831,12 @@ bool VulkanDisplay::FinishPresent(std::uint32_t index, VkImage source, std::uint
 
 bool VulkanDisplay::Present(const std::uint32_t* pixels, std::uint32_t width, std::uint32_t height) {
     if (!width || !height) return !closed_;
+    // [ZeroLabs 2026-11-15] A CPU picture: none for ShowAgain to show again.
+    {
+        std::lock_guard<std::mutex> hold_paced(paced_lock_);
+        last_shown_ = -1;
+        direct_image_ = 0;
+    }
     std::lock_guard<std::mutex> hold(present_lock_);
     std::uint32_t index = 0;
     bool ok = true;
@@ -1866,6 +1879,16 @@ bool VulkanDisplay::PresentImage(std::uint64_t image, int layout, std::uint32_t 
     Barrier(cmd_, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, kept, VK_ACCESS_TRANSFER_READ_BIT,
             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    // [ZeroLabs 2026-11-15] Kept for ShowAgain (frame pacing off: Zero's
+    // settings - the panel's changes never reached the screen there).
+    {
+        std::lock_guard<std::mutex> hold_paced(paced_lock_);
+        last_shown_ = -1;
+        direct_image_ = image;
+        direct_layout_ = layout;
+        direct_width_ = width;
+        direct_height_ = height;
+    }
     return Submit(index);
 }
 
@@ -2418,6 +2441,7 @@ void VulkanDisplay::PresentLoop() {
             taken_ = -1;
             // [ZeroLabs 2026-11-15] Kept for ShowAgain.
             last_shown_ = slot;
+            direct_image_ = 0;
         }
         paced_wake_.notify_all();
     }
@@ -2429,12 +2453,32 @@ void VulkanDisplay::PresentLoop() {
 // now. Only when nothing waits or is being shown, so a new picture is never
 // held back.
 void VulkanDisplay::ShowAgain() {
+    std::uint64_t direct = 0;
+    int direct_layout = 0;
+    std::uint32_t direct_width = 0, direct_height = 0;
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    const std::uint64_t now_ns = std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
     {
         std::lock_guard<std::mutex> hold(paced_lock_);
-        if (stop_ || last_shown_ < 0 || taken_ >= 0 || !ready_.empty()) return;
-        const auto now = std::chrono::steady_clock::now().time_since_epoch();
-        paced_[last_shown_].due_ns = std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
-        ready_.push_back(last_shown_);
+        if (stop_ || taken_ >= 0 || !ready_.empty()) return;
+        if (last_shown_ >= 0) {
+            paced_[last_shown_].due_ns = now_ns;
+            ready_.push_back(last_shown_);
+        } else {
+            direct = direct_image_;
+            direct_layout = direct_layout_;
+            direct_width = direct_width_;
+            direct_height = direct_height_;
+        }
+    }
+    // [ZeroLabs 2026-11-15] Frame pacing off: the last picture was the
+    // renderer's own image, shown as it was. Copied once into a paced slot
+    // (the game is held: the renderer draws nothing new into it meanwhile);
+    // once that copy is shown, last_shown_ names it and the calls after
+    // show it again as above.
+    if (direct) {
+        PresentImageAt(direct, direct_layout, direct_width, direct_height, now_ns);
+        return;
     }
     paced_wake_.notify_all();
 }

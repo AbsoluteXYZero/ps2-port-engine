@@ -446,6 +446,9 @@ struct PcMenuRow {
     std::string label, key;
     std::vector<std::string> values, shown;
     std::string fallback;
+    // [ZeroLabs 2026-11-15] A blank line above this row (a group's first:
+    // a game's cheats after its settings).
+    bool gap_before = false;
 };
 void AddPcMenuRows(const std::vector<PcMenuRow>& rows);
 /* The PC settings for a game's own menu (a port's PC SETTINGS screen): each

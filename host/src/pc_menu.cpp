@@ -149,6 +149,9 @@ void Draw(bool force = false) {
         column = (std::max)(column, label.size());     // (windows.h's max macro)
     }
     for (int r = 0; r < int(rows.size()); ++r) {
+        // [ZeroLabs 2026-11-15] A blank line above a group's first row
+        // (PcMenuRow::gap_before). Only a line: the cursor skips it.
+        if (IsGameRow(rows[r]) && GameRows()[std::size_t(rows[r] - kGameRow)].gap_before) lines.push_back("");
         std::string text;
         if (rows[r] < 0) {
             text = "Close";
