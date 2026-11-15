@@ -314,6 +314,50 @@ std::atomic<u32> g_intc_stat{0};
 
 void SleepUntil(std::chrono::steady_clock::time_point when);
 bool g_paced = false;                   // SetPaced
+extern u64 g_iteration_ns;              // below: --iteration-ns, what the clock charges now
+
+/* [ZeroLabs 2026-11-15] A recorded session keeps real time. Paced on the
+   virtual clock, a machine that cannot run a stretch at full speed slowed
+   the whole game, its sound with it (Zero's first mission: 53-58 blanks a
+   second in its fights and on the Config screen, the sound stretched 15%
+   slower), where real time keeps the speed and drops pictures. Live, while
+   recording (or PS2HOST_ADAPT_COST=1, a test): late blanks raise the
+   iteration's cost - the game's frame then takes fewer iterations, so it
+   draws fewer pictures, as the console does when it cannot keep up - and
+   early ones lower it back to the --iteration-ns asked for. Each change goes
+   into the recording (<input>.cost, dbc.cpp); a replay charges the same at
+   the same frames, so it stays exact. */
+u64 g_base_iteration_ns = 0;            // the asked-for cost (0: not taken yet)
+
+void KeepRealTime(u64 frame, double late_ms) {
+    if (g_base_iteration_ns == 0) g_base_iteration_ns = g_iteration_ns;
+    if (CostReplaying()) {
+        g_iteration_ns = RecordedIterationNs(frame, g_iteration_ns);
+        return;
+    }
+    // PS2HOST_ADAPT_COST=1: on without recording (a test); =0: off even
+    // while recording (to compare).
+    static const int asked = [] {
+        const char* adapt = std::getenv("PS2HOST_ADAPT_COST");
+        if (adapt == nullptr) return -1;
+        return adapt[0] == '1' ? 1 : 0;
+    }();
+    if (asked == 0) return;
+    if (!InputRecording() && asked != 1) return;
+    // Smoothed lateness: one late blank (a load, a hitch) does not move it.
+    static double smoothed = 0.0;
+    smoothed = smoothed * 0.9 + late_ms * 0.1;
+    u64 cost = g_iteration_ns;
+    if (smoothed > 2.0) {
+        // Behind: a step up, more the further behind (at most 8x the base).
+        const u64 step = smoothed > 8.0 ? 4 : 1;
+        cost = std::min<u64>(cost + step, g_base_iteration_ns * 8);
+    } else if (smoothed < -1.0 && cost > g_base_iteration_ns && frame % 4 == 0) {
+        // Keeping up with room to spare: back down, slowly.
+        cost -= 1;
+    }
+    g_iteration_ns = RecordedIterationNs(frame, cost);
+}
 
 // One frame's interrupts, delivered to the handlers registered for them.
 bool DeliverFrame() {
@@ -335,8 +379,15 @@ bool DeliverFrame() {
         static auto next = std::chrono::steady_clock::now();
         next += std::chrono::nanoseconds(16683350);
         const auto now = std::chrono::steady_clock::now();
+        // [ZeroLabs 2026-11-15] How late this blank is against real time
+        // (negative: early), before the catch-up limit forgets it.
+        const double late_ms = std::chrono::duration<double, std::milli>(now - next).count();
         if (next < now - std::chrono::milliseconds(100)) next = now;   // fell behind: no catching up
         SleepUntil(next);
+        KeepRealTime(s.frames, late_ms);
+    } else if (s.virtual_time && CostReplaying()) {
+        // [ZeroLabs 2026-11-15] A recorded cost replayed unpaced too.
+        KeepRealTime(s.frames, 0.0);
     }
     g_intc_stat.fetch_or((1u << kVblankStart) | (1u << kVblankEnd), std::memory_order_relaxed);
     if (s.virtual_time && g_real_time_from && s.frames >= g_real_time_from) StartRealTime();

@@ -647,6 +647,10 @@ bool InputRecording();
 /* The internal resolution for this frame: `wanted` recorded when it changes
    (--record-input), or the recorded one given back (--replay-input). */
 u32 RecordedScale(u64 frame, u32 wanted);
+/* [ZeroLabs 2026-11-15] The virtual clock's cost of a loop iteration for this
+   frame, the same way (<path>.cost); CostReplaying: a replay has them. */
+u64 RecordedIterationNs(u64 frame, u64 wanted);
+bool CostReplaying();
 bool ReplayedMouse(HostMouseState* state, bool* ok);
 /* Real time: vertical blanks that came while the last was still undelivered (threads.cpp). */
 u64 LostVblanks();

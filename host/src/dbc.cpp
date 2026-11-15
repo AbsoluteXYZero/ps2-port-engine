@@ -837,6 +837,35 @@ u32 RecordedScale(u64 frame, u32 wanted) {
     return wanted;
 }
 
+// [ZeroLabs 2026-11-15] The virtual clock's cost of a loop iteration with
+// them (<path>.cost): each change, by frame. A recorded session raises it
+// where the machine falls behind real time (threads.cpp, DeliverFrame), so
+// the game drops pictures there as in real time instead of slowing - and a
+// replay must charge the same at the same frames.
+std::FILE* g_cost_record = nullptr;
+std::vector<std::pair<u64, u64>> g_cost_replay;
+u64 g_cost_last = 0;
+
+bool CostReplaying() { return !g_cost_replay.empty(); }
+
+u64 RecordedIterationNs(u64 frame, u64 wanted) {
+    if (!g_cost_replay.empty()) {
+        u64 cost = wanted;
+        for (const auto& [at, ns] : g_cost_replay)
+            if (at <= frame) cost = ns;
+        return cost;
+    }
+    if (g_record && wanted != g_cost_last) {
+        if (!g_cost_record) g_cost_record = std::fopen((g_record_path + ".cost").c_str(), "w");
+        if (g_cost_record) {
+            std::fprintf(g_cost_record, "%llu %llu\n", (unsigned long long)frame, (unsigned long long)wanted);
+            std::fflush(g_cost_record);
+        }
+        g_cost_last = wanted;
+    }
+    return wanted;
+}
+
 void RecordMouse(bool ok, const HostMouseState& s) {
     if (!g_mouse_record) return;
     const u64 key = MouseKey();
@@ -916,6 +945,12 @@ bool ReplayInput(const std::string& path) {
         unsigned scale = 0;
         while (std::fscanf(scales, "%llu %u", &frame, &scale) == 2) g_scale_replay.emplace_back(frame, scale);
         std::fclose(scales);
+    }
+    // [ZeroLabs 2026-11-15] The iteration cost's changes, when recorded.
+    if (std::FILE* costs = std::fopen((path + ".cost").c_str(), "r")) {
+        unsigned long long frame = 0, ns = 0;
+        while (std::fscanf(costs, "%llu %llu", &frame, &ns) == 2) g_cost_replay.emplace_back(frame, u64(ns));
+        std::fclose(costs);
     }
     return !g_replay.empty();
 }

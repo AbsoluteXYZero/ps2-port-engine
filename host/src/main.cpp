@@ -205,11 +205,13 @@ std::vector<std::string> PlayArguments(const char* self) {
             std::fputc('\n', note);
             std::fclose(note);
         }
-        // The sound, paced: it comes in uneven batches, and slower than the
-        // clock in the heaviest stretches - a deeper ring, and play a little
-        // low rather than in pieces (DoC: 11 dropouts in 47 s -> 2).
-        if (!std::getenv("PS2HOST_AUDIO_LATENCY_MS")) _putenv_s("PS2HOST_AUDIO_LATENCY_MS", "150");
-        if (!std::getenv("PS2HOST_AUDIO_STRETCH")) _putenv_s("PS2HOST_AUDIO_STRETCH", "0.15");
+        // [ZeroLabs 2026-11-15] The sound as in a session not recorded: the
+        // recorder's deeper ring (150 ms) and its stretch (up to 15% slower)
+        // are gone. They covered a paced clock falling behind real time,
+        // which played the game and its sound slower (Zero heard the pause
+        // menu stretched); the clock now keeps real time (threads.cpp,
+        // KeepRealTime). Replayed with the recorder's cost: 2 dropouts in
+        // 85 s, both at boot, at the usual 60 ms.
         std::fprintf(stderr, "[port] recording this session (record_play): %s\n", session.string().c_str());
     } else if (!std::getenv("PS2HOST_FRAME_LOG")) {
         // Not recorded: the frame log beside the executable all the same
