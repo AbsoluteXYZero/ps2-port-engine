@@ -484,6 +484,9 @@ private:
     // [ZeroLabs 2026-11-15] The one shown last (ShowAgain), -1 before any
     // and after a picture shown without pacing.
     int last_shown_ = -1;
+    // [ZeroLabs 2026-11-15] ShowAgain's last: the overlay it showed, when.
+    std::uint64_t reshown_overlay_ = 0;
+    std::uint64_t reshown_ns_ = 0;
     // [ZeroLabs 2026-11-15] The last picture shown without pacing
     // (PresentImage: the renderer's own image, no copy kept), for ShowAgain:
     // 0 when the last one was not (a CPU picture, or a paced one).
@@ -739,6 +742,19 @@ bool VulkanDisplay::CreateSwapchain() {
     if (!vsync_)
         for (VkPresentModeKHR m : {VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR})
             if (std::find(modes.begin(), modes.end(), m) != modes.end()) mode_ = m;
+    // [ZeroLabs 2026-11-15] V-sync on: MAILBOX where the driver has it -
+    // shown at the refresh, no tearing, and a present never waits. Under
+    // FIFO, once the swapchain's queue was full (the PC settings panel's
+    // redraws, a fullscreen change) a game making exactly 60 a second never
+    // drained it: each present waited for a refresh inside the driver,
+    // holding NVIDIA's device lock, and the renderer's worker waited on that
+    // lock (70% of its time) - the GS thread 100% held back, Zero's 14-36
+    // pictures a second. (A lock of the present queue's own did not help:
+    // the lock is the driver's.) Same gameplay, no panel, 900 pictures:
+    // intervals 99% 16.80 ms, longest 17.61 (FIFO 17.08, 17.97), 0 late.
+    // FIFO stays where there is no MAILBOX.
+    if (vsync_ && std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.end())
+        mode_ = VK_PRESENT_MODE_MAILBOX_KHR;
 
     VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     sci.surface = surface_;
@@ -2458,9 +2474,22 @@ void VulkanDisplay::ShowAgain() {
     std::uint32_t direct_width = 0, direct_height = 0;
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     const std::uint64_t now_ns = std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+    // [ZeroLabs 2026-11-15] Only when the overlay changed, or 250 ms after
+    // the last time (a window change redrawn): at every call (~66 a second)
+    // it outran a 60 Hz refresh and filled the swapchain's queue.
+    std::uint64_t overlay_now = 0;
+    {
+        std::lock_guard<std::mutex> hold_overlay(overlay_lock_);
+        overlay_now = overlay_generation_;
+    }
+    const bool overlay_changed = overlay_now != reshown_overlay_;
+    const bool due_again = now_ns - reshown_ns_ >= 250'000'000ull;
+    if (!overlay_changed && !due_again) return;
     {
         std::lock_guard<std::mutex> hold(paced_lock_);
         if (stop_ || taken_ >= 0 || !ready_.empty()) return;
+        reshown_overlay_ = overlay_now;
+        reshown_ns_ = now_ns;
         if (last_shown_ >= 0) {
             paced_[last_shown_].due_ns = now_ns;
             ready_.push_back(last_shown_);
