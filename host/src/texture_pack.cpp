@@ -641,6 +641,68 @@ void ClearOverrides() {
     IndexOverrides(o);
 }
 
+// ------------------------------------------------------------------ pinned
+// [ZeroLabs 2026-11-16] Replacements by a texture's place and CLUT, not by a
+// hash of its memory (SetPinned in texture_pack.h).
+
+namespace {
+
+struct Pins {
+    std::mutex lock;
+    std::unordered_map<u64, std::shared_ptr<const Image>> images;     // by PinKey
+};
+
+Pins& ThePins() {
+    static Pins pins;
+    return pins;
+}
+
+std::atomic<bool> g_any_pin{false};
+
+/* TEX0's TBP0, TBW, PSM, TW and TH (its low 34 bits), mixed with the hash of
+   the CLUT entries the texture reads (as NameOf takes them; 0 for a format
+   without a CLUT). */
+u64 PinKey(u64 tex0, const u32* clut) {
+    const u64 place = tex0 & 0x3FFFFFFFFull;
+    const PsmInfo f = FormatOf(Bits(tex0, 20, 6));
+    u64 clut_hash = 0;
+    if (f.pal && clut) {
+        const u32 csa = Bits(tex0, 56, 5);
+        const u32* entries = f.pal == 16 ? clut + (csa * 16) % 256 : clut;
+        clut_hash = XXH3_64bits(entries, std::size_t(f.pal) * 4);
+    }
+    return place * 0x9E3779B97F4A7C15ull ^ clut_hash;
+}
+
+}  // namespace
+
+void SetPinned(u64 tex0, const u32* clut, std::shared_ptr<const Image> image) {
+    Pins& p = ThePins();
+    std::lock_guard<std::mutex> hold(p.lock);
+    const u64 key = PinKey(tex0, clut);
+    auto found = p.images.find(key);
+    if (!image) {
+        if (found == p.images.end()) return;
+        p.images.erase(found);
+    } else {
+        if (found != p.images.end() && found->second == image) return;
+        p.images[key] = std::move(image);
+    }
+    g_any_pin = !p.images.empty();
+    ++g_generation;
+}
+
+bool AnyPinned() { return g_any_pin; }
+
+std::shared_ptr<const Image> FindPinned(u64 tex0, const u32* clut) {
+    if (!g_any_pin) return nullptr;
+    Pins& p = ThePins();
+    std::lock_guard<std::mutex> hold(p.lock);
+    auto found = p.images.find(PinKey(tex0, clut));
+    if (found == p.images.end()) return nullptr;
+    return found->second;
+}
+
 bool Active() { return g_any_override || (g_count != 0 && g_enabled); }
 
 bool Wanted(u32 bits) {

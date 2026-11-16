@@ -1071,11 +1071,18 @@ void WriteBmp(const std::string& path, const std::vector<u32>& rgba, u32 stride,
 
 // A texture pack's replacement for the texture, uploaded in its place if its
 // file has been read (texture_pack::Find); false if not (yet).
+bool ReplaceWith(Bridge& b, Cached& t, const std::shared_ptr<const texture_pack::Image>& image);
+
 bool Replace(Bridge& b, Cached& t) {
     bool pending = false;
     const std::shared_ptr<const texture_pack::Image> image = texture_pack::Find(t.pack_name, &pending);
     t.pack_pending = pending;
     if (!image) return false;
+    return ReplaceWith(b, t, image);
+}
+
+// [ZeroLabs 2026-11-16] `image` uploaded (once) and used for the texture.
+bool ReplaceWith(Bridge& b, Cached& t, const std::shared_ptr<const texture_pack::Image>& image) {
     // One image on the GPU for every texture it replaces.
     if (!b.renderer->HasReplacement(image->id) &&
         !b.renderer->UploadReplacement(image->id, image->format, image->width, image->height, image->levels,
@@ -1176,7 +1183,7 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
     const bool pack = texture_pack::Active() && texture_pack::Wanted(Bits(c.tex0, 20, 14));
     if (t.pack_generation != texture_pack::Generation()) {
         t.pack_generation = texture_pack::Generation();
-        if (pack || t.replaced) t.valid = t.decoded = false;
+        if (pack || t.replaced || texture_pack::AnyPinned()) t.valid = t.decoded = false;
     }
     if (t.valid && t.pack_pending && pack) Replace(b, t);       // its file read since
     // Its replacement gone from the GPU (not drawn for a while): again.
@@ -1245,6 +1252,19 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
         t.decoded_serial = b.serial;
         ++b.gpu_decodes;
     };
+    // [ZeroLabs 2026-11-16] A replacement the game pinned to this texture's
+    // place and CLUT (texture_pack::SetPinned): used whatever memory holds
+    // there, nothing decoded or hashed. The CLUT as the CPU has it: when
+    // rows of it are only on the GPU, not looked up.
+    if (!t.valid && texture_pack::AnyPinned() && !(clut_rows & ~b.clut_cpu)) {
+        const std::shared_ptr<const texture_pack::Image> pinned =
+            texture_pack::FindPinned(c.tex0, gs::TheGs().Clut().data());
+        if (pinned && ReplaceWith(b, t, pinned)) {
+            t.pack_pending = false;
+            b.Validated(&t);
+            t.decoded = false;          // memory not hashed: no hash to compare
+        }
+    }
     // The GPU has newer blocks, or the CLUT rows it reads are only there:
     // decoded there without a look at the CPU's copy.
     if (!t.valid && (GpuHolds(b, t.begin, t.end) || (clut_rows & ~b.clut_cpu))) {

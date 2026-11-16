@@ -96,6 +96,18 @@ std::shared_ptr<const Image> MakeImage(std::vector<std::uint32_t> rgba, std::uin
 bool SetOverride(const std::string& name, std::shared_ptr<const Image> image);
 void ClearOverrides();
 
+/* [ZeroLabs 2026-11-16] A game's replacement pinned to a texture's place:
+   TEX0's TBP0, TBW, PSM, TW and TH, and the CLUT the draw reads (`clut`: 256
+   entries as Gs::Clut has them; CSA picks a 4-bit texture's 16) - drawn in
+   place of what memory holds there, whatever that is, the pack on or not.
+   For a texture whose name cannot be computed from memory: Dirge of
+   Cerberus' font atlas says 512 rows, and its last 64 are the screen the
+   GPU draws. The game makes sure the texture is still there (and clears the
+   pin, a null `image`, when it is not). Each change bumps Generation. */
+void SetPinned(std::uint64_t tex0, const std::uint32_t* clut, std::shared_ptr<const Image> image);
+bool AnyPinned();
+std::shared_ptr<const Image> FindPinned(std::uint64_t tex0, const std::uint32_t* clut);
+
 /* Whether anything could be replaced: overrides, or a pack that is on. */
 bool Active();
 /* Whether a texture of these bits (PSM | TW << 6 | TH << 10) could be: the
