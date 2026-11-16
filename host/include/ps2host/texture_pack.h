@@ -106,6 +106,29 @@ void ClearOverrides();
    pin, a null `image`, when it is not). Each change bumps Generation. */
 void SetPinned(std::uint64_t tex0, const std::uint32_t* clut, std::shared_ptr<const Image> image);
 bool AnyPinned();
+
+/* [ZeroLabs 2026-11-16] A game's replacements made on demand: `generator`
+   is called on the GS thread for each texture of one of `bits` (PSM | TW <<
+   6 | TH << 10) decoded from memory with no replacement - its name, TEX0
+   and the GS's CLUT (256 entries, as NameOf takes them) - once for each
+   new content. It must return at once: it reads what it needs, makes the
+   image elsewhere, and gives it with SetOverride(name) (which brings the
+   texture back, replaced). Null turns it off. Dirge of Cerberus: its HUD's
+   art, made 4x larger with smooth edges. */
+using Generator = void (*)(const Name& name, std::uint64_t tex0, const std::uint32_t* clut);
+void SetGenerator(Generator generator, const std::vector<std::uint32_t>& bits);
+/* The bridge's call: the generator's, if it wants a texture of these bits. */
+void Generate(const Name& name, std::uint64_t tex0, const std::uint32_t* clut);
+
+/* [ZeroLabs 2026-11-16] Textures whose CPU copy of memory is current though
+   the GPU holds their blocks newer (the game uploads them itself, over
+   blocks the GPU drew into before): `trust` says which, by TEX0 (called on
+   the GS thread; it must be quick). Those are named from the CPU's copy
+   and their CLUT read from memory (CT32, CSM1), so a replacement - an
+   override, a pack's, the generator's - can be used for them. Null: none. */
+using Trust = bool (*)(std::uint64_t tex0);
+void SetTrust(Trust trust);
+bool Trusted(std::uint64_t tex0);
 std::shared_ptr<const Image> FindPinned(std::uint64_t tex0, const std::uint32_t* clut);
 
 /* Whether anything could be replaced: overrides, or a pack that is on. */
