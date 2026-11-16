@@ -723,6 +723,14 @@ void SetGpuPipelineHints(const u32* keys, std::size_t count);
    the GPU would draw, with its PRIM and its context's FRAME, TEX0 and ALPHA;
    false drops it. On the GS thread. Called as the game's overrides register. */
 void SetGpuDrawFilter(bool (*keep)(u64 prim, u64 frame, u64 tex0, u64 alpha));
+/* [ZeroLabs 2026-11-16] A game's read-back routine (Sony's
+   sceGsExecStoreImage, or its copy) whose CSR polls see FINISH set at once:
+   it waits for FINISH before reading, and here each of its ways to the data
+   waits for the GS itself or is answered late (late_readback), so the wait
+   bought nothing but the EE spinning until the GS thread had drawn all it
+   was given. Called as the game's overrides register; `function` is the
+   routine's address (the innermost guest function as CSR is read). */
+void AnswerFinishIn(u32 function);
 /* A game's own change to where and in what colour the GPU draws a
    primitive (a PC option: a HUD element made smaller, recoloured): asked for
    every primitive the GPU draws, with its PRIM, FRAME, TEX0, the first

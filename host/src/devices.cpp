@@ -582,6 +582,10 @@ constexpr u32 kVif1Fifo = 0x10005000u;
 // [ZeroLabs 2026-11-16] run.h's: late reads go without a wait for the GPU.
 bool LateReadsDeferred() { return LateReadBack() && !GsStep(); }
 
+// [ZeroLabs 2026-11-16] AnswerFinishIn's routines (registered before the game runs).
+std::vector<u32> g_finish_answered_in;
+void AnswerFinishIn(u32 function) { g_finish_answered_in.push_back(function); }
+
 namespace {
 std::string g_frames_dir;
 int g_frames_every = 30, g_frames_limit = 100, g_frames_written = 0;
@@ -1186,7 +1190,16 @@ void InstallDevices() {
         static u64 flipped = 0;
         flipped ^= 1u << 13;
         const u64 field = InEeInterrupt() ? (EeFrames() & 1) << 13 : flipped;
-        const u64 finish = g_gs_finish ? 2u : 0u;
+        // [ZeroLabs 2026-11-16] Read from a routine AnswerFinishIn named:
+        // FINISH set at once (its data waits for the GS on its own way).
+        bool early = false;
+        if (!g_finish_answered_in.empty()) {
+            const std::vector<u32>& calls = CurrentCalls();
+            if (!calls.empty())
+                early = std::find(g_finish_answered_in.begin(), g_finish_answered_in.end(), calls.back()) !=
+                        g_finish_answered_in.end();
+        }
+        const u64 finish = g_gs_finish || early ? 2u : 0u;
         // FLUSH and RESET (bits 8, 9) are written, never read: a game's
         // read-modify-write (DoC's FINISH handler: CSR |= 2) must not reset.
         const u64 written_only = (1u << 8) | (1u << 9);
