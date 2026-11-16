@@ -613,6 +613,17 @@ Spu2::u32 Spu2::InputHalf(u32 core) const {
     return c.input_sample >= frames / 2 ? 1 : 0;
 }
 
+/* Where the input plays, in bytes into its buffer: the start of the 0x400-byte
+   block (256 left, then 256 right samples) the current sample is in - as the
+   hardware's DMA address moves through the buffer, block by block. */
+Spu2::u32 Spu2::InputOffset(u32 core) const {
+    const Core& c = cores_[core & 1];
+    const u32 frames = InputFrames(c.input_size);
+    if (!c.input || frames == 0) return 0;
+    const u32 block = c.input_sample / 256;
+    return block * 0x400;
+}
+
 void Spu2::Advance(u64 now_us, const std::function<void(u32 core)>& irq,
                    const std::function<void(u32 core)>& input_half) {
     // Transfers that touched IRQA.

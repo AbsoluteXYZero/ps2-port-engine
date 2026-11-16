@@ -108,6 +108,8 @@ public:
     u64 PlayedUs() const { return start_us_ + clock_ * 1000000 / 48000; }
     /* The half of its buffer a core's sound-data input is playing (0 or 1). */
     u32 InputHalf(u32 core) const;
+    /* Where the input plays: bytes into its buffer, a 0x400-byte block's start. */
+    u32 InputOffset(u32 core) const;
     bool InputActive(u32 core) const { return cores_[core & 1].input != nullptr; }
 
     /* Where the mixed output goes: interleaved 16-bit stereo at 48 kHz. */

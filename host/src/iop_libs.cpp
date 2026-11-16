@@ -1302,9 +1302,18 @@ Outcome SdBlockTrans(Vm& vm, Context& c) {
 Outcome SdBlockTransStatus(Vm&, Context& c) {
     const u32 channel = c.r[4] & 1;
     const Sound::Block& b = S().block[channel];
-    // A buffer the SPU2 plays: the half it is playing.
-    const u32 half = S().spu.InputActive(channel) ? S().spu.InputHalf(channel) : b.half;
-    return Ret(c, (half << 24) | ((b.address + half * (b.size / 2)) & 0xFFFFFF));
+    // A buffer the SPU2 plays: the half it is playing, and the address it has
+    // reached in it, block by block, as the hardware's DMA address moves.
+    // The half's start alone stood still for a half's length (32 KB: 171 ms):
+    // Dirge of Cerberus times its cutscenes by this address, and its main
+    // thread slept until it moved - three frames with no picture, a jerk
+    // PCSX2 does not have.
+    if (S().spu.InputActive(channel)) {
+        const u32 half = S().spu.InputHalf(channel);
+        const u32 offset = S().spu.InputOffset(channel);
+        return Ret(c, (half << 24) | ((b.address + offset) & 0xFFFFFF));
+    }
+    return Ret(c, (b.half << 24) | ((b.address + b.half * (b.size / 2)) & 0xFFFFFF));
 }
 
 Outcome SdStopTrans(Vm&, Context& c) {
