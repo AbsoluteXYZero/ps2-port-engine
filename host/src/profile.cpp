@@ -1,6 +1,7 @@
 /* Timed sections for the report (profile.h). */
 
 #include "ps2host/profile.h"
+#include "ps2host/flight.h"
 #include "ps2host/timeline.h"
 #include "ps2host/run.h"
 
@@ -266,6 +267,14 @@ void StartSampler() {
             if (GetThreadContext(target, &ctx)) WalkStack(ctx, frames);
             if (sample_guest) GuestCallsNow(guest, kGuest);
             ResumeThread(target);
+            // PS2HOST_SAMPLE_FLIGHT=1: each sample into the flight ring too
+            // (x: the guest function the EE is in, its caller) - where a
+            // stall's time went, frame by frame, not summed over the run.
+            static const bool to_flight = [] {
+                const char* on = std::getenv("PS2HOST_SAMPLE_FLIGHT");
+                return on && on[0] == '1';
+            }();
+            if (to_flight && sample_guest) flight::Event('x', guest[0], guest[1]);
             local.insert(local.end(), frames, frames + kFrames);
             local_times.push_back(SteadyNs());
             local_guest.insert(local_guest.end(), guest, guest + kGuest);

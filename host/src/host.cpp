@@ -1121,6 +1121,10 @@ int Main(int argc, char** argv) {
     // no arguments) - where the GS thread spends a slow scene's time.
     if (const char* sample_gs = std::getenv("PS2HOST_SAMPLE_GS"); sample_gs && sample_gs[0] == '1')
         options.sample = options.sample_gs = true;
+    // PS2HOST_SAMPLE_FLIGHT=1: the EE sampler on in a player's run, each
+    // sample into the flight ring (profile.cpp) - a stall's function named.
+    if (const char* sample_flight = std::getenv("PS2HOST_SAMPLE_FLIGHT"); sample_flight && sample_flight[0] == '1')
+        options.sample = true;
     if (!options.vu_bench.empty()) {
         // With --sample, a hundred passes under the sampler and its report.
         if (options.sample) {

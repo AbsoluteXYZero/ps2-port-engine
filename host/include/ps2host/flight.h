@@ -44,6 +44,7 @@
  *       c sector count     an IOP module read the disc (count's top bit: a stream read)
  *       t timer|count<<16 comp  an EE timer's compare written (a game's alarm), its count then
  *       s channel offset   a game read the SPU2 stream's position (sceSdBlockTransStatus): bytes in
+ *       x function caller  an EE sample (PS2HOST_SAMPLE_FLIGHT=1): the guest function it was in
  *       Y how detail       a picture presented: 1 stale target reloaded, 2 target with a
  *                          field blended, 3 target, 4 from inside a target, 5 software
  *                          picture, 6 no target at the page; 0x80 set: refused/none
