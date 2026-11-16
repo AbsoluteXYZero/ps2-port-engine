@@ -27,6 +27,7 @@
 #include <set>
 #include <thread>
 
+#include "ps2host/flight.h"
 #include "ps2host/iop_vm.h"
 #include "ps2host/memory.h"
 #include "ps2host/run.h"
@@ -150,6 +151,9 @@ u32 Arg(Vm& vm, const Context& c, int i) {
 // ---------------------------------------------------------------- threads
 
 void Vm::MakeReady(Thread& t) {
+    // Flight r: an IOP thread made ready - its id | the wait it left << 16,
+    // and what it waited on.
+    if (!t.ready) flight::Event('r', t.id | (u32(t.wait) << 16), t.object);
     t.ready = true;
     t.wait = Wait::None;
     t.queued = ++counter;
@@ -164,6 +168,14 @@ bool Vm::Block(Context& c, Wait why, u32 object) {
     t->ready = false;
     t->wait = why;
     t->object = object;
+    // Flight j: an IOP thread blocks - its id | why << 16 (iop_vm_internal.h's
+    // Wait), and the object, or for a delay the microseconds to its end.
+    u32 detail = object;
+    if (why == Wait::Delay) {
+        const u64 now = NowUs();
+        detail = t->until_us > now ? u32(t->until_us - now) : 0u;
+    }
+    flight::Event('j', t->id | (u32(why) << 16), detail);
     return true;
 }
 
@@ -427,6 +439,13 @@ void Run(u64 slice) {
             if (!behind) return;
             idle = true;
             continue;
+        }
+        // Flight i: the IOP runs another thread than it ran last - its id |
+        // priority << 16, and where it goes on.
+        static u32 last_run = 0;
+        if (best->id != last_run) {
+            flight::Event('i', best->id | (u32(best->priority & 0xFFFF) << 16), best->c.pc);
+            last_run = best->id;
         }
         vm.current = best->id;
         vm.reschedule = false;

@@ -33,6 +33,7 @@
 #include "iop_vm_internal.h"
 #include "spu2.h"
 #include "ps2host/disc.h"
+#include "ps2host/flight.h"
 #include "ps2host/memory.h"
 #include "ps2host/run.h"
 #include "ps2host/profile.h"
@@ -951,6 +952,8 @@ Outcome DmaStat(Vm&, Context& c) { return Ret(c, u32(-1)); }    // < 0: finished
 Outcome CdRead(Vm& vm, Context& c) {
     const u32 lsn = A(vm, c, 0), sectors = A(vm, c, 1), buffer = A(vm, c, 2), mode = A(vm, c, 3);
     const u32 pattern = mode ? *vm.At(mode + 2, 1) : 0;
+    // Flight c: an IOP module's disc read - its sector, and the count.
+    flight::Event('c', lsn, sectors);
     std::vector<u8> data(std::size_t(sectors) * Disc::PatternSize(pattern));
     if (!GuestDisc().IsOpen() || !GuestDisc().ReadPattern(lsn, sectors, pattern, data.data()))
         return Ret(c, 0);
@@ -1013,6 +1016,8 @@ Outcome CdStSeek(Vm& vm, Context& c) {
 // sceCdStRead(sectors, buffer, mode, &error): the sectors read.
 Outcome CdStRead(Vm& vm, Context& c) {
     const u32 sectors = A(vm, c, 0), buffer = A(vm, c, 1), error = A(vm, c, 3);
+    // Flight c: a stream read, as CdRead's (the count's top bit set).
+    flight::Event('c', g_stream_lsn, sectors | 0x80000000u);
     std::vector<u8> data(std::size_t(sectors) * Disc::PatternSize(0));
     const bool ok = GuestDisc().IsOpen() && GuestDisc().ReadPattern(g_stream_lsn, sectors, 0, data.data());
     if (error != 0) vm.Write(error, ok ? 0u : 0x32u, 4);          // SCECdErNO, or SCECdErEOM (past the disc's end)

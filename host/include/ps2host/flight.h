@@ -36,6 +36,12 @@
  *       Q ready|susp<<8 st  the scheduler found nothing to run: threads ready, suspended
  *       Z packed waiting_on each frame, every thread: id | state<<8 | suspended<<11 |
  *                          priority<<16 | wakeups<<24
+ *       i thread|prio<<16 pc  the IOP ran another thread than it ran last
+ *       j thread|wait<<16 obj an IOP thread blocked (wait: iop_vm_internal.h's Wait - 1 sema,
+ *                          2 event, 3 sleep, 4 delay, 6 RPC, 7 mailbox; obj the object waited
+ *                          on, or for a delay its microseconds)
+ *       r thread|wait<<16 obj an IOP thread made ready, out of that wait
+ *       c sector count     an IOP module read the disc (count's top bit: a stream read)
  *       Y how detail       a picture presented: 1 stale target reloaded, 2 target with a
  *                          field blended, 3 target, 4 from inside a target, 5 software
  *                          picture, 6 no target at the page; 0x80 set: refused/none
