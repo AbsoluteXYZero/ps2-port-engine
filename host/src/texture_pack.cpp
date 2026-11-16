@@ -703,56 +703,10 @@ std::shared_ptr<const Image> FindPinned(u64 tex0, const u32* clut) {
     return found->second;
 }
 
-// ------------------------------------------------------------------ generator
-// [ZeroLabs 2026-11-16] A game's replacements made on demand (SetGenerator).
-
-namespace {
-
-std::atomic<Generator> g_generator{nullptr};
-std::atomic<u64> g_generator_bits[(1u << 14) / 64];
-
-bool GeneratorWants(u32 bits) {
-    if (!g_generator) return false;
-    bits &= 0x3FFFu;
-    return (g_generator_bits[bits / 64] >> (bits % 64)) & 1;
-}
-
-}  // namespace
-
-void SetGenerator(Generator generator, const std::vector<std::uint32_t>& bits) {
-    for (auto& word : g_generator_bits) word = 0;
-    for (u32 b : bits) {
-        b &= 0x3FFFu;
-        g_generator_bits[b / 64] |= 1ull << (b % 64);
-    }
-    g_generator = generator;
-    ++g_generation;
-}
-
-namespace {
-std::atomic<Trust> g_trust{nullptr};
-}  // namespace
-
-void SetTrust(Trust trust) {
-    g_trust = trust;
-    ++g_generation;
-}
-
-bool Trusted(std::uint64_t tex0) {
-    const Trust trust = g_trust;
-    return trust && trust(tex0);
-}
-
-void Generate(const Name& name, std::uint64_t tex0, const std::uint32_t* clut) {
-    const Generator generator = g_generator;
-    if (generator && GeneratorWants(name.bits)) generator(name, tex0, clut);
-}
-
-bool Active() { return g_any_override || g_generator || (g_count != 0 && g_enabled); }
+bool Active() { return g_any_override || (g_count != 0 && g_enabled); }
 
 bool Wanted(u32 bits) {
     if (g_count != 0 && g_enabled) return true;
-    if (GeneratorWants(bits)) return true;
     if (!g_any_override) return false;
     bits &= 0x3FFFu;
     return (g_override_bits[bits / 64] >> (bits % 64)) & 1;

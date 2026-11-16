@@ -1069,30 +1069,6 @@ bool GpuHolds(const Bridge& b, u32 begin, u32 end) {
    rather than wait for them to come back. */
 void WriteBmp(const std::string& path, const std::vector<u32>& rgba, u32 stride, u32 w, u32 h, bool alpha = false);
 
-/* [ZeroLabs 2026-11-16] The CLUT a palettized texture's TEX0 loads, read from
-   the CPU's copy of memory as the GS loads it (CT32, CSM1 only: an 8-bit
-   CLUT a 16x16 image with index bits 3 and 4 swapped, a 4-bit one an 8x2
-   image at CSA's entries); false for any other kind. */
-bool ClutFromCpu(u64 tex0, u32 clut[256]) {
-    const u32 psm = Bits(tex0, 20, 6), cbp = Bits(tex0, 37, 14), cpsm = Bits(tex0, 51, 4), csm = Bits(tex0, 55, 1);
-    if (cpsm != gs::PSMCT32 || csm != 0) return false;
-    const gs::Memory& memory = gs::TheGs().memory;
-    std::fill(clut, clut + 256, 0u);
-    if (psm == gs::PSMT8 || psm == gs::PSMT8H) {
-        for (u32 i = 0; i < 256; ++i) {
-            const u32 p = (i & 0xE7) | ((i & 0x08) << 1) | ((i & 0x10) >> 1);
-            clut[i] = memory.Read(cbp, 1, p % 16, p / 16, gs::PSMCT32);
-        }
-        return true;
-    }
-    if (psm == gs::PSMT4 || psm == gs::PSMT4HL || psm == gs::PSMT4HH) {
-        const u32 csa = Bits(tex0, 56, 5);
-        for (u32 i = 0; i < 16; ++i) clut[(csa * 16 + i) % 256] = memory.Read(cbp, 1, i % 8, i / 8, gs::PSMCT32);
-        return true;
-    }
-    return false;
-}
-
 // A texture pack's replacement for the texture, uploaded in its place if its
 // file has been read (texture_pack::Find); false if not (yet).
 bool ReplaceWith(Bridge& b, Cached& t, const std::shared_ptr<const texture_pack::Image>& image);
@@ -1289,25 +1265,6 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
             t.decoded = false;          // memory not hashed: no hash to compare
         }
     }
-    // [ZeroLabs 2026-11-16] A texture the game says the CPU's copy of is
-    // current (texture_pack::SetTrust) - one it uploads itself into blocks
-    // the GPU also holds older drawing in: named from that copy, its CLUT
-    // read from memory too (the GPU may have loaded the GS's), and replaced
-    // or made by the generator, though the GPU decode below would otherwise
-    // be the way. Dirge of Cerberus' "Chain!" and its digits, uploaded each
-    // frame.
-    if (!t.valid && pack && texture_pack::Trusted(c.tex0)) {
-        u32 clut[256];
-        if (ClutFromCpu(c.tex0, clut)) {
-            t.pack_name = texture_pack::NameOf(gs::TheGs().memory, c.tex0, c.clamp, texa, clut);
-            if (Replace(b, t)) {
-                b.Validated(&t);
-                t.decoded = false;      // the hash below not taken: none to compare
-            } else {
-                texture_pack::Generate(t.pack_name, c.tex0, clut);
-            }
-        }
-    }
     // The GPU has newer blocks, or the CLUT rows it reads are only there:
     // decoded there without a look at the CPU's copy.
     if (!t.valid && (GpuHolds(b, t.begin, t.end) || (clut_rows & ~b.clut_cpu))) {
@@ -1343,12 +1300,7 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
             if (pack || dump_dir)
                 t.pack_name = texture_pack::NameOf(gs::TheGs().memory, c.tex0, c.clamp, texa,
                                                    gs::TheGs().Clut().data());
-            if (!pack || !Replace(b, t)) {
-                // [ZeroLabs 2026-11-16] No replacement: the game's generator
-                // may make one (texture_pack::SetGenerator).
-                if (pack) texture_pack::Generate(t.pack_name, c.tex0, gs::TheGs().Clut().data());
-                gpu_decode();
-            }
+            if (!pack || !Replace(b, t)) gpu_decode();
             static std::set<std::string> dumped;
             std::vector<u32> pixels;
             u32 w = 0, h = 0;
