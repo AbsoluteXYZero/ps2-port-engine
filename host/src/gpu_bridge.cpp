@@ -647,24 +647,47 @@ void ApplyPatch(Bridge& b) {
         default: return;                    // (Touch sends no others here)
     }
     const u8* memory = gs::TheGs().memory.data();
-    std::map<u32, u32> masks;               // word -> its mask
+    // [ZeroLabs 2026-11-15] The masks in flat arrays, not a std::map. Dirge of
+    // Cerberus's cutscenes send a 512x448 image into blocks the GPU drew over,
+    // once or twice a frame: ~229,000 pixels, each a map insert and a binary
+    // search, took 6-16 ms a transfer on the VIF1 worker while the EE waited
+    // for it - a late blank every few frames, the jerks a player saw (flight
+    // ring of session 20261115-220339, frames 3750-3975). Now: a block's
+    // membership is one byte, a word's mask one slot of a 4 MB array (the
+    // words touched set back to 0 after), and the words come out in block
+    // order, sorted as the map gave them.
+    static std::vector<u8> in_patch(16384, 0);
+    static std::vector<u32> masks(1u << 20, 0);    // word -> its mask
+    for (const u32 block : blocks)
+        if (block < 16384) in_patch[block] = 1;
     for (u32 y = t.y; y < t.y + t.h; ++y)
         for (u32 x = t.x; x < t.x + t.w; ++x) {
             u32 nibble = 0;
             const u32 address = gs::Memory::Address(t.bp, t.bw, x % 2048, y % 2048, t.psm, &nibble);
-            if (!std::binary_search(blocks.begin(), blocks.end(), address / 256)) continue;
+            const u32 block = address / 256;
+            if (block >= 16384 || !in_patch[block]) continue;
             const u32 shift = bytes ? (address % 4) * 8 : (address % 4) * 8 + 4 * nibble;
             masks[address / 4] |= base_mask << shift;
         }
     std::vector<u32> words;
-    words.reserve(masks.size() * 3);
-    for (const auto& [word, mask] : masks) {
-        u32 value;
-        std::memcpy(&value, memory + std::size_t(word) * 4, 4);
-        words.insert(words.end(), {word, value, mask});
+    words.reserve(blocks.size() * 64 * 3);
+    std::size_t count = 0;
+    for (const u32 block : blocks) {
+        if (block >= 16384) continue;
+        in_patch[block] = 0;
+        const u32 first_word = block * 64;
+        for (u32 word = first_word; word < first_word + 64; ++word) {
+            const u32 mask = masks[word];
+            if (!mask) continue;
+            masks[word] = 0;
+            u32 value;
+            std::memcpy(&value, memory + std::size_t(word) * 4, 4);
+            words.insert(words.end(), {word, value, mask});
+            ++count;
+        }
     }
-    b.renderer->MemoryPatch(words.data(), masks.size());
-    b.patched_words += masks.size();
+    b.renderer->MemoryPatch(words.data(), count);
+    b.patched_words += count;
     ++b.patches;
 }
 
