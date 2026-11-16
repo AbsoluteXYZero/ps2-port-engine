@@ -1311,6 +1311,9 @@ Outcome SdBlockTransStatus(Vm&, Context& c) {
     if (S().spu.InputActive(channel)) {
         const u32 half = S().spu.InputHalf(channel);
         const u32 offset = S().spu.InputOffset(channel);
+        // Flight s: the stream's position a game read - the channel, and the
+        // bytes into its buffer (a cutscene's clock: how evenly it moves).
+        flight::Event('s', channel, offset);
         return Ret(c, (half << 24) | ((b.address + offset) & 0xFFFFFF));
     }
     return Ret(c, (b.half << 24) | ((b.address + b.half * (b.size / 2)) & 0xFFFFFF));

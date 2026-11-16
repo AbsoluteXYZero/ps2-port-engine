@@ -665,6 +665,9 @@ u64 IdleNanoseconds();
 void InstallTimers();
 s64 NanosToNextTimerEvent();
 void DeliverTimers();
+/* A timer register written (timers.cpp): the real-time timer thread, asleep
+   to the next event it knew of, wakes and looks again (threads.cpp). */
+void TimerChanged();
 /* The host's clock, in nanoseconds (timers.cpp), which the EE timers, alarms
    and the IOP's time follow. Real time by default. With --virtual-time it is
    the scheduler's: each spent loop budget advances it by a fixed slice and

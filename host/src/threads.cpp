@@ -530,6 +530,51 @@ void SleepUntil(std::chrono::steady_clock::time_point when) {
     else std::this_thread::sleep_until(when);
 }
 
+/* A timer register written: the timer thread's sleep ends (SleepUntilOrChanged).
+   Dirge of Cerberus sets TIMER1's compare 115 ticks ahead (0.2 ms) and its
+   main thread sleeps until the interrupt; the timer thread, asleep to the
+   next blank it knew of, raised it 10-16 ms late, after the frame's picture
+   should have gone - a missed picture, a jerk in a cutscene's camera pan. */
+HANDLE TimerChangedEvent() {
+    static const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);   // auto-reset
+    return event;
+}
+
+}  // namespace
+
+void TimerChanged() {
+    if (HANDLE event = TimerChangedEvent()) SetEvent(event);
+}
+
+namespace {
+
+/* As SleepUntil, but a timer register written meanwhile ends it early: true
+   then (the caller looks at the timers again). */
+bool SleepUntilOrChanged(std::chrono::steady_clock::time_point when) {
+    thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                                       TIMER_ALL_ACCESS);
+    const HANDLE changed = TimerChangedEvent();
+    const auto left = when - std::chrono::steady_clock::now();
+    if (left <= std::chrono::steady_clock::duration::zero()) return false;
+    if (!timer || !changed) {
+        SleepUntil(when);
+        return false;
+    }
+    LARGE_INTEGER due;
+    due.QuadPart = -std::max<long long>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(left).count() / 100);
+    if (!SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0)) {
+        SleepUntil(when);
+        return false;
+    }
+    const HANDLE both[2] = {timer, changed};
+    const DWORD woke = WaitForMultipleObjects(2, both, FALSE, INFINITE);
+    if (woke == WAIT_OBJECT_0 + 1) {
+        CancelWaitableTimer(timer);
+        return true;
+    }
+    return false;
+}
+
 /* Whether a deadline may be waited for by spinning its last stretch (a
    sleep's wake-up can be late by a little): only with cores to spare - more
    than three for the process. With fewer, a time-critical thread spinning
@@ -604,11 +649,14 @@ void VblankTimer() {
         // interrupt - many a frame - is slept to, the high-resolution timer's
         // half a millisecond close enough for it (spinning to each was 4% of
         // a core, the timer thread's every 700 us before them).
+        // A timer register written while asleep (TimerChanged): awake at
+        // once, and the next event worked out again - a new compare can be
+        // due long before the blank this sleep was for.
         const bool deadline = !(retrying && wake == retry_at) && wake == next;
         if (!SpareCores() || !deadline) {
-            SleepUntil(wake);
+            if (SleepUntilOrChanged(wake)) continue;
         } else {
-            if (wake - clock::now() > margin) SleepUntil(wake - margin);
+            if (wake - clock::now() > margin && SleepUntilOrChanged(wake - margin)) continue;
             while (clock::now() < wake && !StopRequested() && !g_timer_stop) std::this_thread::yield();
         }
         if (clock::now() >= next) {
@@ -1195,6 +1243,7 @@ bool ThreadSyscall(lifted::Context& c, s32 number, u64& result) {
             std::lock_guard<std::mutex> hold(s.alarms_lock);
             const s32 id = s.next_alarm++;
             s.alarms[id] = {a1, u32(c.r[6]), time, NowNs() + u64(double(time) * 1e9 / 15734.25)};
+            TimerChanged();                         // the timer thread may sleep past it
             result = u64(s64(id));
             if (!s.in_interrupt) RequestDelivery();   // one already due runs at once
             return true;

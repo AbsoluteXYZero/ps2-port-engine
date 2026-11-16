@@ -143,6 +143,7 @@ void InstallTimers() {
             t.origin_count = u32(value) & 0xFFFF;
             t.origin_ns = NowNs();
             t.checked = 0;
+            TimerChanged();                    // the next interrupt may be sooner now
         });
         m.OnRead(base + 0x10, [n](u32, u64) {
             Timers& s = T();
@@ -158,6 +159,7 @@ void InstallTimers() {
             const u32 v = u32(value);
             const u32 flags = (t.mode & (kEqUf | kOvFf)) & ~(v & (kEqUf | kOvFf));
             t.mode = (v & 0x3FF) | flags;
+            TimerChanged();
         });
         m.OnRead(base + 0x20, [n](u32, u64) {
             Timers& s = T();
@@ -173,6 +175,7 @@ void InstallTimers() {
             // Flight t: a timer's compare written - the timer | its count now
             // << 16, and the compare (a game's alarm: when it wants waking).
             flight::Event('t', n | (t.origin_count << 16), t.comp);
+            TimerChanged();
         });
     }
 }
