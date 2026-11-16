@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -128,12 +130,44 @@ void RowText(int which, std::string* label, std::string* shown) {
 
 // [ZeroLabs 2026-11-15] The key that opens and closes the panel, as the
 // panel's title names it (pc_menu_key).
-std::string ToggleKeyName() {
+// [ZeroLabs 2026-11-16] Any key: a Windows key code ("0x2D", as the
+// launcher's key bindings are kept), or f8-f11 by name (the settings before
+// it); 0 for "off" or none.
+int ToggleKeyCode() {
     const std::string key = Setting("pc_menu_key", "f9");
-    if (key == "off") return "Esc";
-    std::string name = key;
-    for (char& letter : name) letter = char(std::toupper(static_cast<unsigned char>(letter)));
-    return name;
+    if (key == "off" || key.empty()) return 0;
+    if (key.size() > 2 && key[0] == '0' && (key[1] == 'x' || key[1] == 'X'))
+        return int(std::strtoul(key.c_str() + 2, nullptr, 16) & 0xFF);
+#ifdef _WIN32
+    if (key == "f8") return VK_F8;
+    if (key == "f9") return VK_F9;
+    if (key == "f10") return VK_F10;
+    if (key == "f11") return VK_F11;
+#endif
+    return 0;
+}
+
+std::string ToggleKeyName() {
+    const int vk = ToggleKeyCode();
+    if (vk == 0) return "Esc";
+#ifdef _WIN32
+    // As Windows names it ("F9", "Insert"); keys on the extended part of the
+    // keyboard need the flag for their own names.
+    UINT scan = MapVirtualKeyW(UINT(vk), MAPVK_VK_TO_VSC);
+    static const int kExtended[] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_INSERT, VK_DELETE, VK_HOME,
+                                    VK_END, VK_PRIOR, VK_NEXT, VK_RCONTROL, VK_RMENU, VK_DIVIDE, VK_NUMLOCK};
+    for (const int extended : kExtended)
+        if (vk == extended) scan |= 0x100;
+    wchar_t wide[64] = {};
+    if (scan && GetKeyNameTextW(LONG(scan << 16), wide, 64) > 0) {
+        char narrow[128] = {};
+        WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, sizeof narrow, nullptr, nullptr);
+        return narrow;
+    }
+#endif
+    char code[16];
+    std::snprintf(code, sizeof code, "key 0x%02X", vk);
+    return code;
 }
 
 void Draw(bool force = false) {
@@ -207,12 +241,8 @@ std::array<bool, kInputs> Held() {
 #ifdef _WIN32
     auto key = [&](int vk) { return focused && HostKeyDown(vk); };
     // [ZeroLabs 2026-11-15] The opening key from the settings (pc_menu_key).
-    const std::string toggle_key = Setting("pc_menu_key", "f9");
-    int toggle_vk = 0;
-    if (toggle_key == "f9") toggle_vk = VK_F9;
-    if (toggle_key == "f8") toggle_vk = VK_F8;
-    if (toggle_key == "f10") toggle_vk = VK_F10;
-    if (toggle_key == "f11") toggle_vk = VK_F11;
+    // [ZeroLabs 2026-11-16] Any key (ToggleKeyCode).
+    const int toggle_vk = ToggleKeyCode();
     held[kToggle] = toggle_vk != 0 && key(toggle_vk);
     held[kUp] = key(VK_UP);
     held[kDown] = key(VK_DOWN);
