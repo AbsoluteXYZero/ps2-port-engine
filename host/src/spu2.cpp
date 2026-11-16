@@ -616,18 +616,11 @@ Spu2::u32 Spu2::InputHalf(u32 core) const {
 /* Where the input plays, in bytes into its buffer: the start of the 0x400-byte
    block (256 left, then 256 right samples) the current sample is in - as the
    hardware's DMA address moves through the buffer, block by block. */
-Spu2::u32 Spu2::InputOffset(u32 core, u64 ahead) const {
+Spu2::u32 Spu2::InputOffset(u32 core) const {
     const Core& c = cores_[core & 1];
     const u32 frames = InputFrames(c.input_size);
-    if (!c.input || frames < 2) return 0;
-    // The sample it plays, `ahead` further but not past its half's last: the
-    // half (InputHalf) and the address stay in step until the SPU2 itself
-    // gets there and the half's interrupt is delivered.
-    const u32 half_frames = frames / 2;
-    const u32 half_end = c.input_sample < half_frames ? half_frames - 1 : frames - 1;
-    const u64 wanted = u64(c.input_sample) + ahead;
-    const u32 sample = wanted < half_end ? u32(wanted) : half_end;
-    const u32 block = sample / 256;
+    if (!c.input || frames == 0) return 0;
+    const u32 block = c.input_sample / 256;
     return block * 0x400;
 }
 

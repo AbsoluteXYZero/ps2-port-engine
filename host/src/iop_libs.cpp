@@ -1310,18 +1310,7 @@ Outcome SdBlockTransStatus(Vm&, Context& c) {
     // PCSX2 does not have.
     if (S().spu.InputActive(channel)) {
         const u32 half = S().spu.InputHalf(channel);
-        // Where it plays NOW: the SPU2 here runs only as the IOP gets time,
-        // and while the EE was busy (11-13 ms a frame in a cutscene) it
-        // stood still for whole frames, then caught up in a jump - 0 bytes
-        // in 125 frames of a session, up to 32 KB in others: the cutscene's
-        // camera, timed by this address, stopped and jumped (the jerks
-        // Zero saw in normal play, not on the recorder's one clock). The
-        // time since it last ran, at 48 kHz, is added (kept in its half).
-        Vm& vm = TheVm();
-        const u64 now = vm.NowUs();
-        const u64 played = S().spu.PlayedUs();
-        const u64 ahead = now > played ? (now - played) * 48000 / 1000000 : 0;
-        const u32 offset = S().spu.InputOffset(channel, ahead);
+        const u32 offset = S().spu.InputOffset(channel);
         // Flight s: the stream's position a game read - the channel, and the
         // bytes into its buffer (a cutscene's clock: how evenly it moves).
         flight::Event('s', channel, offset);
