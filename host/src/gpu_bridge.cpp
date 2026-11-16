@@ -2755,6 +2755,51 @@ void PresentWaiting() {
 
 void SetPresentAtBlankEnd(bool on) { g_present_at_blank_end = on; }
 
+/* [ZeroLabs 2026-11-16] SyncRead without its wait, for a read the game takes
+   a frame late: the GPU's images over the read's blocks written back (in
+   turn on the GPU, as SyncRead), then the CPU's copy of the blocks kept as
+   it is now, and the GPU's copy of them asked for without waiting for the
+   drawing queued before it. The blocks keep their state: the CPU's copy of
+   the ones the GPU holds newer stays behind, as before the read. Dirge of
+   Cerberus's first boss: one such read a frame, of ~140 KB of blocks, held
+   the GS thread ~6.6 ms a picture waiting for the GPU. */
+std::shared_ptr<GpuLateCapture> GpuLateReadBegin(u32 begin, u32 end, const u8* cover) {
+    auto capture = std::make_shared<GpuLateCapture>();
+    capture->ready = [] { return true; };
+    if (!g_bridge) return capture;
+    Bridge& b = *g_bridge;
+    ++g_mutations;
+    ApplyPatch(b);
+    u32 first = end, last = begin;          // the blocks read
+    for (u32 i = begin; i < end; ++i)
+        if (cover[i - begin]) {
+            first = std::min(first, i);
+            last = i + 1;
+        }
+    last = std::min(last, 16384u);
+    if (first >= last) return capture;
+    b.cause = 1;
+    for (auto& [key, o] : b.owned)
+        if (o.gpu_newer && o.dirty_begin < last && first < o.dirty_end) WriteBack(b, o);
+    capture->first = first;
+    capture->last = last;
+    const u8* memory = gs::TheGs().memory.data();
+    capture->cpu.assign(memory + std::size_t(first) * 256, memory + std::size_t(last) * 256);
+    capture->gpu_newer.assign(last - first, 0);
+    bool any = false;
+    for (u32 i = first; i < last; ++i)
+        if (b.blocks[i] == Bridge::kGpuNewer) {
+            capture->gpu_newer[i - first] = 1;
+            any = true;
+        }
+    if (!any) return capture;
+    auto read = std::make_shared<ps2gpu::GsRenderer::AsyncRead>();
+    b.renderer->MemoryReadAsync(first, last, read);
+    capture->ready = [read] { return read->ready.load(std::memory_order_acquire); };
+    capture->gpu = [read]() -> const std::vector<std::uint8_t>& { return read->bytes; };
+    return capture;
+}
+
 void GpuCaptureBegin(u64 frame, const std::string& passes_dir) {
     if (!g_bridge) return;
     // A picture of each pass only with PS2HOST_CAPTURE_PASSES=1: each is a

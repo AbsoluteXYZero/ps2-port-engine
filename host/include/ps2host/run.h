@@ -240,6 +240,22 @@ struct GsLateRead {
     std::atomic<bool> done{false};
 };
 void GsReadInto(std::shared_ptr<GsLateRead> read);
+/* [ZeroLabs 2026-11-16] A late read's blocks without a wait (gpu_bridge.cpp):
+   the CPU's copy of blocks [first, last) as they are, which of them the GPU
+   holds newer, and the GPU's copy of them on the way (ready() once there,
+   gpu() its bytes). The GS thread unpacks the read from it later. */
+struct GpuLateCapture {
+    u32 first = 0, last = 0;
+    std::vector<std::uint8_t> cpu;
+    std::vector<std::uint8_t> gpu_newer;            // 1 a block: take it from the GPU's copy
+    std::function<bool()> ready;
+    std::function<const std::vector<std::uint8_t>&()> gpu;
+};
+std::shared_ptr<GpuLateCapture> GpuLateReadBegin(u32 begin, u32 end, const u8* cover);
+/* Whether late reads go without a wait (the GS model's defer_reads): on with
+   late_readback and the GS on its own thread, never with --gs-step (it waits
+   for each late read, which only comes when the GPU has run its copy). */
+bool LateReadsDeferred();
 /* Whether the GS has a thread of its own now. */
 bool GsThreaded();
 /* --gs-step: the GS thread's FINISH handed to the EE at a fixed place in its

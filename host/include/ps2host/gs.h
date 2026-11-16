@@ -284,7 +284,31 @@ public:
        GPU's memory come back for a write). */
     struct TouchSeen { u32 bp, bw, psm, x, y, w, h; bool write; };
     mutable TouchSeen last_transfer{};
+    /* [ZeroLabs 2026-11-16] Late read-backs (the GS on a thread of its own,
+       the late_readback setting): a local-to-host transfer's on_read held at
+       TRXDIR, not run - TakePendingRead takes it for a read that needs no
+       wait (the GS thread's late read: its blocks copied from the GPU in
+       turn, unpacked by DecodeRead once there). Anything else first runs it
+       as before: ReadTransfer (a read waited for), a draw, a transfer into
+       local memory, the next TRXDIR. */
+    std::atomic<bool> defer_reads{false};
+    struct PendingRead {
+        u32 begin = 0, end = 0;
+        std::vector<u8> cover;
+        u32 sbp = 0, sbw = 0, psm = 0, sx = 0, sy = 0, w = 0, h = 0;
+    };
+    /* The held read, and the transfer marked read to its end (as ReadTransfer
+       and ReadRest leave it); false when none is held. */
+    bool TakePendingRead(PendingRead* out);
+    /* A local-to-host transfer's next `bytes`, packed as ReadTransfer packs
+       them, from `m` - from (*tx, *ty) on, which it advances. */
+    static void DecodeRead(const Memory& m, u32 sbp, u32 sbw, u32 psm, u32 sx, u32 sy, u32 w, u32 h, u32* tx,
+                           u32* ty, u8* out, u32 bytes);
 private:
+    void SyncPendingRead() const;
+    mutable bool read_pending_ = false;
+    mutable u32 read_begin_ = 0, read_end_ = 0;
+    mutable std::vector<u8> read_cover_;
     void LocalToLocal();
 
     std::FILE* record_ = nullptr;               // BeginRecord's stream

@@ -420,6 +420,18 @@ public:
         Drain(5);
         inner_->MemoryRead(begin, end, bytes);
     }
+    // [ZeroLabs 2026-11-16] In turn with the queue, nothing waiting: the
+    // worker hands it on when it gets there (its result in `into`).
+    void MemoryReadAsync(std::uint32_t begin, std::uint32_t end, std::shared_ptr<AsyncRead> into) override {
+        {
+            std::lock_guard<std::mutex> hold(async_reads_lock_);
+            async_reads_.push_back(std::move(into));
+        }
+        Op(kMemoryReadAsync, 8);
+        Put(&begin, 4);
+        Put(&end, 4);
+        End();
+    }
     bool ReadDepth(std::uint32_t zbp, std::uint32_t width, std::uint32_t height,
                    std::vector<std::uint32_t>* z) override {
         const WaitTimer timer(8);
@@ -456,7 +468,7 @@ private:
         kDraw, kDrawSame, kFlush, kKick, kUploadTexture, kUseReplacement, kUploadDepth, kUploadTarget,
         kReleaseTexture, kMemoryWrite, kMemoryPatch, kTargetFromMemory, kDepthFromMemory, kTextureFromMemory,
         kClutFromMemory, kClutRows, kReloadKeepsColour, kTargetRowsFromMemory, kDepthRowsFromMemory,
-        kTargetToMemory, kDepthToMemory, kChannelShuffle,
+        kTargetToMemory, kDepthToMemory, kChannelShuffle, kMemoryReadAsync,
     };
     // The images the queue has made by its end, as VulkanGsRenderer makes
     // them: a target by (FBP, FBW, PSM) at the size first asked for, a depth
@@ -610,6 +622,17 @@ private:
                     r.MemoryWrite(b, e, at);
                     break;
                 }
+                case kMemoryReadAsync: {
+                    const auto b = Take<std::uint32_t>(at), e = Take<std::uint32_t>(at);
+                    std::shared_ptr<AsyncRead> into;
+                    {
+                        std::lock_guard<std::mutex> hold(async_reads_lock_);
+                        into = std::move(async_reads_.front());
+                        async_reads_.pop_front();
+                    }
+                    r.MemoryReadAsync(b, e, std::move(into));
+                    break;
+                }
                 case kMemoryPatch: {
                     const auto n = Take<std::uint64_t>(at);
                     words_.resize(std::size_t(n) * 3);
@@ -704,6 +727,9 @@ private:
     bool has_last_ = false;
     // Between the two.
     mutable std::mutex lock_;
+    // MemoryReadAsync's results, in the order of their records in the queue.
+    std::mutex async_reads_lock_;
+    std::deque<std::shared_ptr<AsyncRead>> async_reads_;
     mutable std::condition_variable wake_, drained_;
     mutable std::deque<std::vector<std::uint8_t>> full_;
     mutable std::vector<std::vector<std::uint8_t>> spare_;

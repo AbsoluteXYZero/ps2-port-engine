@@ -362,12 +362,21 @@ void WaitForRead(GsLateRead& read) {
 // picture back (DoC, at a transition: 512x448 in two parts, to fade from it)
 // needs this one, not the last - answered late, DoC faded from the menu of
 // the transition before. DoC's light boxes are at most 10.5 KB.
-constexpr std::size_t kLateMaxBytes = 16 * 1024;
+// [ZeroLabs 2026-11-16] late_readback_max (KB, 16 by default): the largest
+// read answered late. DoC's first boss (Dragonfly GIL) reads 128-142 KB back
+// every frame: waited for, its fight ran at 30 pictures a second.
+std::size_t LateMaxBytes() {
+    static const std::size_t kb = [] {
+        const long value = std::atol(Setting("late_readback_max", "16").c_str());
+        return value > 0 ? std::size_t(value) : std::size_t(16);
+    }();
+    return kb * 1024;
+}
 
 u64 LateKey(u32 madr, std::size_t bytes) { return u64(madr) << 32 | u64(bytes); }
 
 bool AnsweredLate(u32 madr, std::vector<u8>& bytes) {
-    if (!LateReadBack() || bytes.size() > kLateMaxBytes) return false;
+    if (!LateReadBack() || bytes.size() > LateMaxBytes()) return false;
     LateReads& reads = g_late_reads[LateKey(madr, bytes.size())];
     // --gs-step: the oldest queued (the previous read; only one is queued).
     if (GsStep() && !reads.queued.empty()) {
@@ -400,7 +409,7 @@ bool AnsweredLate(u32 madr, std::vector<u8>& bytes) {
 // A read waited for (the GS synced): the transfer's rest read now too, for the
 // FIFO to give, and both kept as the answer for the next of its kind.
 void KeepForLate(u32 madr, const std::vector<u8>& bytes) {
-    if (!LateReadBack() || bytes.size() > kLateMaxBytes) return;
+    if (!LateReadBack() || bytes.size() > LateMaxBytes()) return;
     LateReads& reads = g_late_reads[LateKey(madr, bytes.size())];
     reads.answer = bytes;
     reads.answer_rest = gs::TheGs().ReadRest();
@@ -418,12 +427,18 @@ std::string Walk(const Channel& ch, u32 chcr, bool describe) {
     if (ch.base == kVif1Base && !(chcr & 1)) {
         const u32 madr = u32(m.Read(ch.base + kMadr, 4)), qwc = u32(m.Read(ch.base + kQwc, 4));
         std::vector<u8> bytes(std::size_t(qwc) * 16);
-        if (!AnsweredLate(madr, bytes)) {
+        const auto read_from = std::chrono::steady_clock::now();
+        const bool late = AnsweredLate(madr, bytes);
+        if (!late) {
             JoinVif1();
             SyncGs();
             gs::TheGs().ReadTransfer(bytes.data(), u32(bytes.size()));
             KeepForLate(madr, bytes);
         }
+        // Flight d: a read-back by DMA - its bytes, and its microseconds << 1
+        // | 1 when answered late (no wait for the GS).
+        const auto read_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - read_from).count();
+        flight::Event('d', u32(bytes.size()), (u32(read_us) << 1) | (late ? 1u : 0u));
         m.WriteBytes(madr, bytes.data(), bytes.size());
         *Register(ch.base + kMadr) = madr + 16 * qwc;
         *Register(ch.base + kQwc) = 0;
@@ -563,6 +578,9 @@ void DrainMfifo() {
 constexpr u32 kVif1Fifo = 0x10005000u;
 
 }  // namespace
+
+// [ZeroLabs 2026-11-16] run.h's: late reads go without a wait for the GPU.
+bool LateReadsDeferred() { return LateReadBack() && !GsStep(); }
 
 namespace {
 std::string g_frames_dir;
@@ -798,6 +816,9 @@ void FrameDone(u64 frame) {
     MusicBlank();
     timeline::Frame(frame);
     flight::Frame(frame);
+    // [ZeroLabs 2026-11-16] Late reads without a wait, once the GS has its
+    // thread (LateReadsDeferred): the GS model holds their sync for them.
+    gs::TheGs().defer_reads.store(LateReadsDeferred(), std::memory_order_relaxed);
     // PS2HOST_FLIGHT_WATCH=addr,addr,... (hex): each word into the flight
     // ring at every frame (w address value) - a game variable followed
     // through a run, such as the clock a cutscene's camera runs on.
@@ -985,9 +1006,13 @@ void InstallGsReadback() {
                 g_fifo_rest.pop_front();
             }
         } else {
+            const auto read_from = std::chrono::steady_clock::now();
             JoinVif1("GS readback through VIF1's FIFO");
             SyncGs();
             gs::TheGs().ReadTransfer(g_readback_qword, 16);
+            // Flight f: a FIFO read that waited for the GS - its microseconds.
+            const auto read_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - read_from).count();
+            flight::Event('f', 16, u32(read_us));
         }
         u64 low = 0;
         std::memcpy(&low, g_readback_qword, 8);

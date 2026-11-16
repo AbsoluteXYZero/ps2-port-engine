@@ -22,6 +22,7 @@
 #ifndef PS2GPU_GS_RENDERER_H
 #define PS2GPU_GS_RENDERER_H
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -248,6 +249,19 @@ public:
     virtual void MemoryWrite(std::uint32_t begin, std::uint32_t end, const std::uint8_t* bytes) = 0;
     /* The GPU's copy of blocks, into `bytes` (runs what is recorded, waits). */
     virtual void MemoryRead(std::uint32_t begin, std::uint32_t end, std::uint8_t* bytes) = 0;
+    /* [ZeroLabs 2026-11-16] MemoryRead without waiting: the copy goes in turn
+       with what is recorded, and `into` is filled and marked ready once the
+       GPU has run it (a read-back the game takes a frame late, which needs
+       no wait for all the drawing queued before it). Here it waits. */
+    struct AsyncRead {
+        std::vector<std::uint8_t> bytes;
+        std::atomic<bool> ready{false};
+    };
+    virtual void MemoryReadAsync(std::uint32_t begin, std::uint32_t end, std::shared_ptr<AsyncRead> into) {
+        into->bytes.resize(end > begin ? std::size_t(end - begin) * 256 : 0);
+        if (end > begin) MemoryRead(begin, end, into->bytes.data());
+        into->ready.store(true, std::memory_order_release);
+    }
     /* Words of the GPU's copy patched under masks - `count` of (word index,
        value, mask), the mask's bits set taken from the value - in turn with
        what is recorded, nothing waiting: part of a block written over what

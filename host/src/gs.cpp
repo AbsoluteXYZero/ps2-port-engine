@@ -250,6 +250,11 @@ void Gs::Packed(u32 descriptor, u64 low, u64 high) {
 
 void Gs::WriteRegister(u32 address, u64 value) {
     ++register_writes_[address & 0xFF];
+    // [ZeroLabs 2026-11-16] A held read (defer_reads) runs before anything
+    // that writes local memory: a vertex (a draw), image data, a TRXDIR.
+    const bool writes_memory = address == 0x04 || address == 0x05 || address == 0x0C || address == 0x0D ||
+                               address == 0x53 || address == 0x54;
+    if (read_pending_ && writes_memory) SyncPendingRead();
     switch (address) {
         case 0x00: prim_ = value; queued_ = 0; strip_ = 0; break;
         case 0x61:                                  // FINISH
@@ -374,6 +379,7 @@ void Gs::Transfer(u64 low, u64 high) {
 void Gs::TransferBlock(const u8* data, u32 qwords) {
     if (!trx_active_) return;
     Finish();                                   // the draws before it land first
+    SyncPendingRead();                          // [ZeroLabs 2026-11-16] a held read before what this writes
     uploads_ += qwords;
     const u32 dbp = Bits(bitbltbuf_, 32, 14), dbw = Bits(bitbltbuf_, 48, 6), psm = Bits(bitbltbuf_, 56, 6);
     const u32 dx = Bits(trxpos_, 32, 11), dy = Bits(trxpos_, 48, 11);
@@ -435,6 +441,7 @@ void Gs::TransferBlock(const u8* data, u32 qwords) {
 
 void Gs::ReadTransfer(u8* out, u32 bytes) {
     Finish();                                   // the draws before it land first
+    SyncPendingRead();                          // a held read: its blocks as the GPU drew them, first
     const u32 sbp = Bits(bitbltbuf_, 0, 14), sbw = Bits(bitbltbuf_, 16, 6), psm = Bits(bitbltbuf_, 24, 6);
     const u32 sx = Bits(trxpos_, 0, 11), sy = Bits(trxpos_, 16, 11);
     const u32 w = Bits(trxreg_, 0, 12), h = Bits(trxreg_, 32, 12);
@@ -446,11 +453,19 @@ void Gs::ReadTransfer(u8* out, u32 bytes) {
     if (log_readback && trx_x_ == 0 && trx_y_ == 0)
         std::fprintf(stderr, "[readback] frame %llu sbp %X sbw %u psm %u x %u y %u w %u h %u (%u bytes asked)\n",
                      (unsigned long long)EeFrames(), sbp, sbw, psm, sx, sy, w, h, bytes);
+    DecodeRead(memory, sbp, sbw, psm, sx, sy, w, h, &trx_x_, &trx_y_, out, bytes);
+}
+
+// [ZeroLabs 2026-11-16] ReadTransfer's packing, from any copy of local memory
+// (the GS thread's late reads unpack theirs from the GPU's blocks).
+void Gs::DecodeRead(const Memory& m, u32 sbp, u32 sbw, u32 psm, u32 sx, u32 sy, u32 w, u32 h, u32* tx, u32* ty,
+                    u8* out, u32 bytes) {
+    std::memset(out, 0, bytes);
     u32 at = 0;
     bool high_nibble = false;
-    while (at < bytes && trx_y_ < h) {
-        const u32 x = (sx + trx_x_) % 2048, y = (sy + trx_y_) % 2048;
-        const u32 pixel = memory.Read(sbp, sbw, x, y, psm);
+    while (at < bytes && *ty < h) {
+        const u32 x = (sx + *tx) % 2048, y = (sy + *ty) % 2048;
+        const u32 pixel = m.Read(sbp, sbw, x, y, psm);
         u32 size = 0;
         switch (psm) {
             case PSMCT32: case PSMZ32: size = 4; break;
@@ -466,11 +481,38 @@ void Gs::ReadTransfer(u8* out, u32 bytes) {
             if (high_nibble) ++at;
             high_nibble = !high_nibble;
         }
-        if (++trx_x_ == w) {
-            trx_x_ = 0;
-            ++trx_y_;
+        if (++*tx == w) {
+            *tx = 0;
+            ++*ty;
         }
     }
+}
+
+// [ZeroLabs 2026-11-16] The held read's on_read, now.
+void Gs::SyncPendingRead() const {
+    if (!read_pending_) return;
+    read_pending_ = false;
+    if (on_read) on_read(read_begin_, read_end_, read_cover_.data());
+}
+
+bool Gs::TakePendingRead(PendingRead* out) {
+    Finish();                                   // the draws before it land first
+    if (!read_pending_) return false;
+    read_pending_ = false;
+    out->begin = read_begin_;
+    out->end = read_end_;
+    out->cover = std::move(read_cover_);
+    out->sbp = Bits(bitbltbuf_, 0, 14);
+    out->sbw = Bits(bitbltbuf_, 16, 6);
+    out->psm = Bits(bitbltbuf_, 24, 6);
+    out->sx = Bits(trxpos_, 0, 11);
+    out->sy = Bits(trxpos_, 16, 11);
+    out->w = Bits(trxreg_, 0, 12);
+    out->h = Bits(trxreg_, 32, 12);
+    // Read to its end, as ReadTransfer and ReadRest leave it.
+    trx_x_ = 0;
+    trx_y_ = out->h;
+    return true;
 }
 
 std::vector<u8> Gs::ReadRest() {
@@ -729,6 +771,15 @@ void Gs::Touch(u32 bp, u32 bw, u32 psm, u32 x, u32 y, u32 w, u32 h, bool write) 
     // 16x16 depth read (Dirge of Cerberus' lens flare test, ~30 a second)
     // brought every block between its first and last row, up to 640 KB.
     if (!write) {
+        // [ZeroLabs 2026-11-16] Held for a late read (TakePendingRead).
+        // Only a read to the EE (TRXDIR 1): a local copy (2) reads its blocks now.
+        if (trxdir_ == 1 && defer_reads.load(std::memory_order_relaxed)) {
+            read_pending_ = true;
+            read_begin_ = begin;
+            read_end_ = end;
+            read_cover_ = std::move(cover);
+            return;
+        }
         on_read(begin, end, cover.data());
         return;
     }

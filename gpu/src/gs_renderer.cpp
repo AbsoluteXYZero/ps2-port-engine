@@ -442,6 +442,7 @@ public:
     void SetScale(std::uint32_t scale) override;
     void MemoryWrite(std::uint32_t begin, std::uint32_t end, const std::uint8_t* bytes) override;
     void MemoryRead(std::uint32_t begin, std::uint32_t end, std::uint8_t* bytes) override;
+    void MemoryReadAsync(std::uint32_t begin, std::uint32_t end, std::shared_ptr<AsyncRead> into) override;
     void MemoryPatch(const std::uint32_t* words, std::size_t count) override;
     bool TargetToMemory(std::uint32_t fbp, std::uint32_t fbw, std::uint32_t psm, std::uint32_t cols,
                         std::uint32_t rows, std::uint32_t first_row, std::uint32_t first_col) override;
@@ -1604,6 +1605,42 @@ void VulkanGsRenderer::MemoryRead(std::uint32_t begin, std::uint32_t end, std::u
     vkUnmapMemory(g_.device, memory);
     vkDestroyBuffer(g_.device, buffer, nullptr);
     vkFreeMemory(g_.device, memory, nullptr);
+}
+
+/* [ZeroLabs 2026-11-16] As MemoryRead, but the copy is recorded in turn and
+   handed to the GPU without waiting: `into` is filled once the slot it went
+   in is retired (VulkanGpu::Flush looks at the finished slots each time). */
+void VulkanGsRenderer::MemoryReadAsync(std::uint32_t begin, std::uint32_t end, std::shared_ptr<AsyncRead> into) {
+    if (end <= begin) {
+        into->ready.store(true, std::memory_order_release);
+        return;
+    }
+    Flush();
+    const VkDeviceSize size = VkDeviceSize(end - begin) * 256;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    void* mapped = nullptr;
+    if (!Buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &buffer, &memory, &mapped)) {
+        into->ready.store(true, std::memory_order_release);      // empty: the caller reads it as nothing
+        return;
+    }
+    g_.Record([&](VkCommandBuffer cmd) {
+        MemoryBarrier(cmd);
+        const VkBufferCopy copy{VkDeviceSize(begin) * 256, 0, size};
+        vkCmdCopyBuffer(cmd, gsmem_, buffer, 1, &copy);
+        g_.Mark(cmd, kProfMemory);
+        MemoryBarrier(cmd);
+    });
+    const VkDevice device = g_.device;
+    g_.AfterSubmit([into, buffer, memory, mapped, size, device] {
+        const std::uint8_t* from = static_cast<const std::uint8_t*>(mapped);
+        into->bytes.assign(from, from + std::size_t(size));
+        vkUnmapMemory(device, memory);
+        vkDestroyBuffer(device, buffer, nullptr);
+        vkFreeMemory(device, memory, nullptr);
+        into->ready.store(true, std::memory_order_release);
+    });
+    g_.Flush();
 }
 
 bool VulkanGsRenderer::TargetToMemory(std::uint32_t fbp, std::uint32_t fbw, std::uint32_t psm, std::uint32_t cols,

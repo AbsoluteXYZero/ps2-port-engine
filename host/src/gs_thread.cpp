@@ -86,6 +86,53 @@ void StepSent() {
 std::mutex g_reads_lock;
 std::deque<std::shared_ptr<GsLateRead>> g_reads;
 
+// [ZeroLabs 2026-11-16] Late reads waiting for their blocks from the GPU
+// (GpuLateReadBegin, the GS model's held read): unpacked once the GPU's copy
+// is there, then done. On the GS thread only.
+struct LateJob {
+    std::shared_ptr<GsLateRead> read;
+    gs::Gs::PendingRead pending;
+    std::shared_ptr<GpuLateCapture> capture;
+};
+std::deque<LateJob> g_late_jobs;
+
+void FinishLateJobs() {
+    if (g_late_jobs.empty()) return;
+    static gs::Memory scratch;                  // the blocks as they were at the read
+    for (auto it = g_late_jobs.begin(); it != g_late_jobs.end();) {
+        LateJob& job = *it;
+        const GpuLateCapture& c = *job.capture;
+        if (!c.ready()) {
+            ++it;
+            continue;
+        }
+        u8* to = scratch.data();
+        if (c.last > c.first) {
+            std::memcpy(to + std::size_t(c.first) * 256, c.cpu.data(), c.cpu.size());
+            if (c.gpu) {
+                const std::vector<std::uint8_t>& from_gpu = c.gpu();
+                if (from_gpu.size() == c.cpu.size())
+                    for (u32 i = 0; i < c.last - c.first; ++i)
+                        if (c.gpu_newer[i]) std::memcpy(to + std::size_t(c.first + i) * 256, from_gpu.data() + std::size_t(i) * 256, 256);
+            }
+        }
+        // As ReadTransfer, then ReadRest (a quadword at a time) would give it.
+        const gs::Gs::PendingRead& p = job.pending;
+        GsLateRead& read = *job.read;
+        u32 tx = 0, ty = 0;
+        gs::Gs::DecodeRead(scratch, p.sbp, p.sbw, p.psm, p.sx, p.sy, p.w, p.h, &tx, &ty, read.data.data(),
+                           u32(read.data.size()));
+        read.rest.clear();
+        while (p.w && ty < p.h) {
+            u8 qword[16];
+            gs::Gs::DecodeRead(scratch, p.sbp, p.sbw, p.psm, p.sx, p.sy, p.w, p.h, &tx, &ty, qword, 16);
+            read.rest.insert(read.rest.end(), qword, qword + 16);
+        }
+        read.done.store(true, std::memory_order_release);
+        it = g_late_jobs.erase(it);
+    }
+}
+
 std::atomic<u64> g_gs_busy_us{0};       // the GS thread at work, not waiting for more (--frame-times)
 
 // GsFrame's work, on the GS thread at the frame's place in the stream.
@@ -289,6 +336,7 @@ struct Feed {
                             size = 4;
                             break;
                         case kFrame:
+                            FinishLateJobs();           // [ZeroLabs 2026-11-16] the late reads the GPU has given
                             if (g_frame_handler) {
                                 const u64 frame = u64(e[1]) | u64(e[2]) << 32;
                                 const u64 took = g_hitch ? ClockNs() : 0;
@@ -305,9 +353,20 @@ struct Feed {
                                 read = g_reads.front();
                                 g_reads.pop_front();
                             }
-                            g.ReadTransfer(read->data.data(), u32(read->data.size()));
-                            read->rest = g.ReadRest();
-                            read->done.store(true, std::memory_order_release);
+                            // [ZeroLabs 2026-11-16] Its sync held (defer_reads): the
+                            // blocks asked of the GPU without a wait, unpacked when
+                            // there (FinishLateJobs). Otherwise read now, as before.
+                            gs::Gs::PendingRead pending;
+                            if (g.TakePendingRead(&pending)) {
+                                std::shared_ptr<GpuLateCapture> capture =
+                                    GpuLateReadBegin(pending.begin, pending.end, pending.cover.data());
+                                g_late_jobs.push_back(LateJob{read, std::move(pending), std::move(capture)});
+                            } else {
+                                g.ReadTransfer(read->data.data(), u32(read->data.size()));
+                                read->rest = g.ReadRest();
+                                read->done.store(true, std::memory_order_release);
+                            }
+                            FinishLateJobs();
                             size = 1;
                             break;
                         }
