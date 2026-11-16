@@ -798,6 +798,30 @@ void FrameDone(u64 frame) {
     MusicBlank();
     timeline::Frame(frame);
     flight::Frame(frame);
+    // PS2HOST_FLIGHT_WATCH=addr,addr,... (hex): each word into the flight
+    // ring at every frame (w address value) - a game variable followed
+    // through a run, such as the clock a cutscene's camera runs on.
+    static const std::vector<u32> watched = [] {
+        std::vector<u32> list;
+        if (const char* text = std::getenv("PS2HOST_FLIGHT_WATCH")) {
+            std::string all = text;
+            std::size_t from = 0;
+            while (from < all.size()) {
+                const std::size_t comma = all.find(',', from);
+                const std::string one = all.substr(from, comma == std::string::npos ? std::string::npos : comma - from);
+                if (!one.empty()) list.push_back(u32(std::strtoul(one.c_str(), nullptr, 16)));
+                if (comma == std::string::npos) break;
+                from = comma + 1;
+            }
+        }
+        return list;
+    }();
+    for (const u32 address : watched)
+        if (const u8* word = GuestMemory().Translate(address, 4)) {
+            u32 value = 0;
+            std::memcpy(&value, word, 4);
+            flight::Event('w', address, value);
+        }
     SampleFrame(frame);
     Vu::SnapshotFrame(frame);
     // Time passes: unmasked, PATH3 sends what it still holds (in turn with

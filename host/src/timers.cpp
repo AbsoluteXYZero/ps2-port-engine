@@ -134,7 +134,30 @@ void InstallTimers() {
             Timers& s = T();
             std::lock_guard<std::mutex> hold(s.lock);
             const Timer& t = s.t[n];
-            return u64(CountAt(t, Ticks(t, NowNs())));
+            const u64 ticks = Ticks(t, NowNs());
+            u32 count = CountAt(t, ticks);
+            // The count wrapped and its overflow interrupt is not delivered
+            // yet: it reads as the last count before the wrap until it is.
+            // On the console the interrupt comes as the count wraps; here
+            // the host raises it when it looks. Dirge of Cerberus's clock is
+            // TIMER1's overflows (its interrupt) * 0x10000 + its count: read
+            // in between, its time went back 113.8 ms, then on 131 ms in one
+            // frame - a cutscene's camera jumped forward every few seconds in
+            // real time (9 of 10 jumps right after such a read), never on
+            // the virtual clock.
+            const bool wrap_undelivered = (t.mode & kOvfe) && !(t.mode & kZret) && Passes(t, t.checked, ticks, 0);
+            // Flight b: a count read lower than the read before it (the count
+            // wrapped) - the timer | the read before << 16, and the count |
+            // 0x80000000 when the wrap's interrupt was still undelivered.
+            static u32 last_read[4] = {};
+            if (count < last_read[n])
+                flight::Event('b', n | (last_read[n] << 16), count | (wrap_undelivered ? 0x80000000u : 0u));
+            if (wrap_undelivered) {
+                count = 0xFFFF;
+                TimerChanged();                // the timer thread raises it now
+            }
+            last_read[n] = count;
+            return u64(count);
         });
         m.OnWrite(base, [n](u32, u64 value) {
             Timers& s = T();

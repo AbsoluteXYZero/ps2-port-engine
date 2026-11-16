@@ -460,7 +460,10 @@ private:
     // The last pictures shown, at 640x448 (a blit each, no wait): written out
     // with a capture (SaveRecentPictures) - a glitch as the player saw it,
     // timing untouched. PS2HOST_RECENT_PICTURES=0 turns it off.
-    static constexpr int kRecent = 120;
+    // PS2HOST_RECENT_PICTURES=<n>: n of them (up to kRecent; 120 by default) -
+    // a whole cutscene's pictures, to measure its motion as shown.
+    static constexpr int kRecent = 1200;
+    int recent_slots_ = 120;
     static constexpr std::uint32_t kRecentWidth = 640, kRecentHeight = 448;
     VkImage recent_[kRecent] = {};
     VkDeviceMemory recent_memory_[kRecent] = {};
@@ -1964,7 +1967,11 @@ bool VulkanDisplay::EnsureRecent() {
     static const bool off = std::getenv("PS2HOST_RECENT_PICTURES") && std::getenv("PS2HOST_RECENT_PICTURES")[0] == '0';
     if (off || recent_failed_) return false;
     if (recent_made_) return true;
-    for (int i = 0; i < kRecent; ++i) {
+    if (const char* wanted = std::getenv("PS2HOST_RECENT_PICTURES")) {
+        const int n = std::atoi(wanted);
+        if (n > 0) recent_slots_ = std::min(n, kRecent);
+    }
+    for (int i = 0; i < recent_slots_; ++i) {
         VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ici.imageType = VK_IMAGE_TYPE_2D;
         ici.format = VK_FORMAT_B8G8R8A8_UNORM;
@@ -2018,8 +2025,8 @@ void VulkanDisplay::RecordRecent(VkCommandBuffer cmd, VkImage source, std::uint3
     recent_tag_[recent_next_] = frame_tag_.load();
     recent_size_[recent_next_][0] = width;
     recent_size_[recent_next_][1] = height;
-    recent_next_ = (recent_next_ + 1) % kRecent;
-    recent_count_ = std::min(recent_count_ + 1, kRecent);
+    recent_next_ = (recent_next_ + 1) % recent_slots_;
+    recent_count_ = std::min(recent_count_ + 1, recent_slots_);
 }
 
 void VulkanDisplay::SaveRecentPictures(const std::string& dir) {
@@ -2067,9 +2074,9 @@ void VulkanDisplay::SaveRecentPictures(const std::string& dir) {
     cai.commandBufferCount = 1;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     vkAllocateCommandBuffers(device_, &cai, &cmd);
-    const int first = (recent_next_ - recent_count_ + kRecent) % kRecent;
+    const int first = (recent_next_ - recent_count_ + recent_slots_) % recent_slots_;
     for (int n = 0; n < recent_count_; ++n) {
-        const int i = (first + n) % kRecent;
+        const int i = (first + n) % recent_slots_;
         vkResetCommandBuffer(cmd, 0);
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
