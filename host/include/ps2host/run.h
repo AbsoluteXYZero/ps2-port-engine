@@ -731,6 +731,14 @@ void SetGpuDrawFilter(bool (*keep)(u64 prim, u64 frame, u64 tex0, u64 alpha));
    was given. Called as the game's overrides register; `function` is the
    routine's address (the innermost guest function as CSR is read). */
 void AnswerFinishIn(u32 function);
+/* [ZeroLabs 2026-11-16] A game's read-back routine (sceGsExecStoreImage)
+   answered late, whatever its size up to late_readback_max and whatever its
+   way (DMA or VIF1's FIFO): with the GS's transfer registers it would set
+   (BITBLTBUF, TRXPOS, TRXREG), the last finished read of the same transfer
+   written to `destination`, and the next one queued on the GS thread (no
+   wait). False when it has none yet (the game's routine then runs as
+   before) or late reads are off. */
+bool LateStoreImage(u64 bitbltbuf, u64 trxpos, u64 trxreg, u32 destination);
 /* A game's own change to where and in what colour the GPU draws a
    primitive (a PC option: a HUD element made smaller, recoloured): asked for
    every primitive the GPU draws, with its PRIM, FRAME, TEX0, the first

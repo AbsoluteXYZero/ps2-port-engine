@@ -582,6 +582,75 @@ constexpr u32 kVif1Fifo = 0x10005000u;
 // [ZeroLabs 2026-11-16] run.h's: late reads go without a wait for the GPU.
 bool LateReadsDeferred() { return LateReadBack() && !GsStep(); }
 
+// [ZeroLabs 2026-11-16] run.h's LateStoreImage: a game's read-back routine
+// answered by the last finished read of the same transfer, the next one
+// queued on the GS thread. By (BITBLTBUF, TRXREG, its place among the frame's
+// reads of those); one queued at a time.
+namespace {
+struct StoreAnswers {
+    std::vector<u8> answer;                     // the newest finished
+    std::shared_ptr<GsLateRead> queued;         // the one on its way
+};
+std::map<std::tuple<u64, u64, u64>, StoreAnswers> g_store_answers;
+
+std::size_t TransferBytes(u64 bitbltbuf, u64 trxreg) {
+    const u32 psm = u32(bitbltbuf >> 24) & 0x3F;
+    const std::size_t w = std::size_t(trxreg & 0xFFF), h = std::size_t((trxreg >> 32) & 0xFFF);
+    std::size_t bits = 0;
+    switch (psm) {
+        case 0x00: case 0x30: bits = 32; break;                     // CT32, Z32
+        case 0x01: case 0x31: bits = 24; break;                     // CT24, Z24
+        case 0x02: case 0x0A: case 0x32: case 0x3A: bits = 16; break;
+        case 0x13: case 0x1B: bits = 8; break;                      // T8, T8H
+        case 0x14: case 0x24: case 0x2C: bits = 4; break;           // T4, T4HL, T4HH
+        default: return 0;
+    }
+    return (w * h * bits / 8 + 15) / 16 * 16;
+}
+}  // namespace
+
+bool LateStoreImage(u64 bitbltbuf, u64 trxpos, u64 trxreg, u32 destination) {
+    if (!LateReadsDeferred()) return false;
+    const std::size_t bytes = TransferBytes(bitbltbuf, trxreg);
+    if (bytes == 0 || bytes > LateMaxBytes()) return false;
+    // By its place among the frame's reads of this format and size (the 1st,
+    // the 2nd...), not by where it reads: a game's light checks follow their
+    // lights across the screen (TRXPOS changes every frame), and each frame's
+    // n-th check is answered by the last frame's n-th - a frame late, as the
+    // other late reads. A static one's place and position both stay.
+    static u64 frame_seen = ~0ull;
+    static std::map<std::pair<u64, u64>, u64> ordinals;
+    if (EeFrames() != frame_seen) {
+        frame_seen = EeFrames();
+        ordinals.clear();
+    }
+    const u64 ordinal = ordinals[std::make_pair(bitbltbuf, trxreg)]++;
+    StoreAnswers& slot = g_store_answers[std::make_tuple(bitbltbuf, trxreg, ordinal)];
+    if (slot.queued && slot.queued->done.load(std::memory_order_acquire)) {
+        slot.answer = std::move(slot.queued->data);
+        slot.queued.reset();
+    }
+    const bool answered = slot.answer.size() == bytes;
+    if (answered) GuestMemory().WriteBytes(destination, slot.answer.data(), bytes);
+    if (!slot.queued) {
+        // The transfer's registers, then the read, in turn with what VIF1
+        // has queued (an A+D packet as the game's own routine sends).
+        const u32 packet[20] = {4, 0x10000000u, 0xE, 0,
+                                u32(bitbltbuf), u32(bitbltbuf >> 32), 0x50, 0,
+                                u32(trxpos), u32(trxpos >> 32), 0x51, 0,
+                                u32(trxreg), u32(trxreg >> 32), 0x52, 0,
+                                1, 0, 0x53, 0};
+        auto read = std::make_shared<GsLateRead>();
+        read->data.resize(bytes);
+        slot.queued = read;
+        Vif1Run([packet, read] {
+            GsWords(2, packet, 20);
+            GsReadInto(read);
+        });
+    }
+    return answered;
+}
+
 // [ZeroLabs 2026-11-16] AnswerFinishIn's routines (registered before the game runs).
 std::vector<u32> g_finish_answered_in;
 void AnswerFinishIn(u32 function) { g_finish_answered_in.push_back(function); }
@@ -1014,9 +1083,11 @@ void InstallGsReadback() {
             JoinVif1("GS readback through VIF1's FIFO");
             SyncGs();
             gs::TheGs().ReadTransfer(g_readback_qword, 16);
-            // Flight f: a FIFO read that waited for the GS - its microseconds.
+            // Flight f: a FIFO read that waited for the GS - the guest
+            // function reading, and its microseconds.
             const auto read_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - read_from).count();
-            flight::Event('f', 16, u32(read_us));
+            const std::vector<u32>& calls = CurrentCalls();
+            flight::Event('f', calls.empty() ? 0u : calls.back(), u32(read_us));
         }
         u64 low = 0;
         std::memcpy(&low, g_readback_qword, 8);
