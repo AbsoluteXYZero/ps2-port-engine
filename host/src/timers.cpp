@@ -23,6 +23,7 @@
 #include <chrono>
 #include <mutex>
 
+#include "ps2host/flight.h"
 #include "ps2host/memory.h"
 #include "ps2host/run.h"
 
@@ -169,6 +170,9 @@ void InstallTimers() {
             Timer& t = s.t[n];
             Rebase(t, NowNs());
             t.comp = u32(value) & 0xFFFF;
+            // Flight t: a timer's compare written - the timer | its count now
+            // << 16, and the compare (a game's alarm: when it wants waking).
+            flight::Event('t', n | (t.origin_count << 16), t.comp);
         });
     }
 }

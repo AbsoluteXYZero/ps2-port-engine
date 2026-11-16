@@ -42,6 +42,7 @@
  *                          on, or for a delay its microseconds)
  *       r thread|wait<<16 obj an IOP thread made ready, out of that wait
  *       c sector count     an IOP module read the disc (count's top bit: a stream read)
+ *       t timer|count<<16 comp  an EE timer's compare written (a game's alarm), its count then
  *       Y how detail       a picture presented: 1 stale target reloaded, 2 target with a
  *                          field blended, 3 target, 4 from inside a target, 5 software
  *                          picture, 6 no target at the page; 0x80 set: refused/none
