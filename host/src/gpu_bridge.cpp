@@ -1073,6 +1073,30 @@ void WriteBmp(const std::string& path, const std::vector<u32>& rgba, u32 stride,
 // file has been read (texture_pack::Find); false if not (yet).
 bool ReplaceWith(Bridge& b, Cached& t, const std::shared_ptr<const texture_pack::Image>& image);
 
+/* [ZeroLabs 2026-11-16] The CLUT a palettized texture's TEX0 loads, read from
+   the CPU's copy of memory as the GS loads it (CT32, CSM1 only: an 8-bit
+   CLUT a 16x16 image with index bits 3 and 4 swapped, a 4-bit one an 8x2
+   image at CSA's entries); false for any other kind. */
+bool ClutFromCpu(u64 tex0, u32 clut[256]) {
+    const u32 psm = Bits(tex0, 20, 6), cbp = Bits(tex0, 37, 14), cpsm = Bits(tex0, 51, 4), csm = Bits(tex0, 55, 1);
+    if (cpsm != gs::PSMCT32 || csm != 0) return false;
+    const gs::Memory& memory = gs::TheGs().memory;
+    std::fill(clut, clut + 256, 0u);
+    if (psm == gs::PSMT8 || psm == gs::PSMT8H) {
+        for (u32 i = 0; i < 256; ++i) {
+            const u32 p = (i & 0xE7) | ((i & 0x08) << 1) | ((i & 0x10) >> 1);
+            clut[i] = memory.Read(cbp, 1, p % 16, p / 16, gs::PSMCT32);
+        }
+        return true;
+    }
+    if (psm == gs::PSMT4 || psm == gs::PSMT4HL || psm == gs::PSMT4HH) {
+        const u32 csa = Bits(tex0, 56, 5);
+        for (u32 i = 0; i < 16; ++i) clut[(csa * 16 + i) % 256] = memory.Read(cbp, 1, i % 8, i / 8, gs::PSMCT32);
+        return true;
+    }
+    return false;
+}
+
 bool Replace(Bridge& b, Cached& t) {
     bool pending = false;
     const std::shared_ptr<const texture_pack::Image> image = texture_pack::Find(t.pack_name, &pending);
@@ -1256,9 +1280,15 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
     // place and CLUT (texture_pack::SetPinned): used whatever memory holds
     // there, nothing decoded or hashed. The CLUT as the CPU has it: when
     // rows of it are only on the GPU, not looked up.
-    if (!t.valid && texture_pack::AnyPinned() && !(clut_rows & ~b.clut_cpu)) {
-        const std::shared_ptr<const texture_pack::Image> pinned =
-            texture_pack::FindPinned(c.tex0, gs::TheGs().Clut().data());
+    // [ZeroLabs 2026-11-16] When the CLUT rows were loaded on the GPU (the
+    // GS's CLUT on the CPU side is behind), the CLUT is read from the CPU's
+    // copy of memory, as a game makes its pin (Dirge of Cerberus' weapon
+    // icons: their atlas's CLUT is loaded on the GPU every frame).
+    u32 memory_clut[256];
+    const bool clut_on_cpu = !(clut_rows & ~b.clut_cpu);
+    if (!t.valid && texture_pack::AnyPinned() && (clut_on_cpu || ClutFromCpu(c.tex0, memory_clut))) {
+        const u32* clut = clut_on_cpu ? gs::TheGs().Clut().data() : memory_clut;
+        const std::shared_ptr<const texture_pack::Image> pinned = texture_pack::FindPinned(c.tex0, clut);
         if (pinned && ReplaceWith(b, t, pinned)) {
             t.pack_pending = false;
             b.Validated(&t);
