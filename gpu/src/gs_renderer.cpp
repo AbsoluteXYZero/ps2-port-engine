@@ -630,12 +630,16 @@ private:
     std::map<Key, Image> depths_;   /* by (ZBP or a target's own, width, height) */
     std::map<std::uint64_t, Texture> textures_;
     /* A texture pack's replacements, by id (UploadReplacement); those not
-       drawn for the longest go when they come to over kReplacementBudget. */
+       drawn for the longest go when they come to over ReplacementBudget(). */
     std::unordered_map<std::uint64_t, Texture> replacements_;
     VkDeviceSize replacement_bytes_ = 0;
     std::uint64_t frame_ = 0;
     int batches_since_handover_ = 0;      // PS2HOST_GPU_HANDOVER
-    static constexpr VkDeviceSize kReplacementBudget = VkDeviceSize(1536) << 20;
+    // [ZeroLabs 2026-11-16] A third of the GPU's own memory, 1.5 to 8 GB (was
+    // 1.5 GB always): a 6 GB pack (Dirge of Cerberus') was evicted and read
+    // again after every scene change, the originals shown meanwhile.
+    VkDeviceSize ReplacementBudget();
+    VkDeviceSize replacement_budget_ = 0;
     void EvictReplacements();
     void DestroyTexture(Texture texture);
     Texture blank_;                 /* bound when nothing is textured */
@@ -2372,15 +2376,28 @@ bool VulkanGsRenderer::UploadReplacement(std::uint64_t id, std::uint32_t format,
     return true;
 }
 
+VkDeviceSize VulkanGsRenderer::ReplacementBudget() {
+    if (replacement_budget_) return replacement_budget_;
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(g_.gpu, &mp);
+    VkDeviceSize local = 0;
+    for (std::uint32_t i = 0; i < mp.memoryHeapCount; ++i)
+        if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) local = std::max(local, mp.memoryHeaps[i].size);
+    const VkDeviceSize low = VkDeviceSize(1536) << 20, high = VkDeviceSize(8192) << 20;
+    replacement_budget_ = std::clamp(local / 3, low, high);
+    return replacement_budget_;
+}
+
 void VulkanGsRenderer::EvictReplacements() {
-    if (replacement_bytes_ <= kReplacementBudget) return;
+    const VkDeviceSize budget = ReplacementBudget();
+    if (replacement_bytes_ <= budget) return;
     // The longest undrawn first, down to three quarters of the budget; none
     // drawn this frame or the one before.
     std::vector<std::pair<std::uint64_t, std::uint64_t>> by_age;     // last_used, id
     for (const auto& [id, texture] : replacements_) by_age.emplace_back(texture.last_used, id);
     std::sort(by_age.begin(), by_age.end());
     for (const auto& [used, id] : by_age) {
-        if (replacement_bytes_ <= kReplacementBudget / 4 * 3 || used + 2 > frame_) break;
+        if (replacement_bytes_ <= budget / 4 * 3 || used + 2 > frame_) break;
         auto found = replacements_.find(id);
         replacement_bytes_ -= found->second.bytes;
         DestroyTexture(found->second);

@@ -403,7 +403,10 @@ std::shared_ptr<Image> Load(const std::filesystem::path& path) {
 
 /* The images read stay while they come to under this many bytes (the least
    recently drawn go first: read again if drawn again). */
-constexpr std::size_t kKeptBytes = std::size_t(1536) << 20;
+// [ZeroLabs 2026-11-16] 8 GB (was 1.5): a 6 GB pack (Dirge of Cerberus') was
+// read from disk again after every scene change, its originals shown
+// meanwhile; a pack this size now stays in memory.
+constexpr std::size_t kKeptBytes = std::size_t(8192) << 20;
 
 struct Pack {
     std::mutex lock;
@@ -422,7 +425,10 @@ struct Pack {
     std::size_t kept_bytes = 0;
     std::unordered_set<Name, NameHash> failed, queued;
     std::deque<Name> queue;
-    std::thread reader;
+    // [ZeroLabs 2026-11-16] The whole pack read in the background after Open
+    // when it fits in kKeptBytes: what the game asks for (queue) goes first.
+    std::deque<Name> preload;
+    std::vector<std::thread> readers;   // [ZeroLabs 2026-11-16] 4: one read files one at a time
     bool stop = false;
 
     ~Pack() {
@@ -431,7 +437,8 @@ struct Pack {
             stop = true;
         }
         wake.notify_all();
-        if (reader.joinable()) reader.join();
+        for (std::thread& reader : readers)
+            if (reader.joinable()) reader.join();
     }
 
     void Read() {
@@ -440,10 +447,18 @@ struct Pack {
             File file;
             {
                 std::unique_lock<std::mutex> hold(lock);
-                wake.wait(hold, [&] { return stop || !queue.empty(); });
+                wake.wait(hold, [&] { return stop || !queue.empty() || !preload.empty(); });
                 if (stop) return;
-                name = queue.front();
-                queue.pop_front();
+                if (!queue.empty()) {
+                    name = queue.front();
+                    queue.pop_front();
+                } else {
+                    name = preload.front();
+                    preload.pop_front();
+                    // Read already (asked for meanwhile), or being read: next.
+                    if (kept.count(name) || queued.count(name) || failed.count(name)) continue;
+                    queued.insert(name);
+                }
                 file = files[name];
             }
             std::shared_ptr<Image> loaded = Load(file.path);
@@ -512,8 +527,20 @@ std::size_t Open(const std::string& directory) {
             }
         }
         count = pack.files.size();
-        if (count && !pack.reader.joinable()) pack.reader = std::thread([&pack] { pack.Read(); });
+        // [ZeroLabs 2026-11-16] The whole pack into memory in the background
+        // when it fits: a scene change asked for ~1,000 textures at once and
+        // showed the originals for about a second while they were read.
+        std::uintmax_t total = 0;
+        for (const auto& [name, file] : pack.files) total += fs::file_size(file.path, error);
+        pack.preload.clear();
+        if (total <= kKeptBytes)
+            for (const auto& [name, file] : pack.files) pack.preload.push_back(name);
+        std::fprintf(stderr, "[texture pack] %.1f GB%s\n", double(total) / (1u << 30),
+                     total <= kKeptBytes ? ", read into memory in the background" : "");
+        if (count && pack.readers.empty())
+            for (int i = 0; i < 4; ++i) pack.readers.emplace_back([&pack] { pack.Read(); });
     }
+    pack.wake.notify_all();
     g_count = count;
     ++g_generation;
     return count;
