@@ -2,6 +2,7 @@
    read in the background. */
 
 #include "ps2host/texture_pack.h"
+#include "ps2host/settings.h"
 
 #include <algorithm>
 #include <atomic>
@@ -403,10 +404,10 @@ std::shared_ptr<Image> Load(const std::filesystem::path& path) {
 
 /* The images read stay while they come to under this many bytes (the least
    recently drawn go first: read again if drawn again). */
-// [ZeroLabs 2026-11-16] 8 GB (was 1.5): a 6 GB pack (Dirge of Cerberus') was
-// read from disk again after every scene change, its originals shown
-// meanwhile; a pack this size now stays in memory.
-constexpr std::size_t kKeptBytes = std::size_t(8192) << 20;
+// [ZeroLabs 2026-11-17] 1.5 GB, or 8 GB with texture_pack_preload on (the
+// whole pack kept in memory when it fits: a 6 GB pack, Dirge of Cerberus').
+constexpr std::size_t kKeptBytes = std::size_t(1536) << 20;
+constexpr std::size_t kPreloadBytes = std::size_t(8192) << 20;
 
 struct Pack {
     std::mutex lock;
@@ -423,10 +424,11 @@ struct Pack {
     std::unordered_map<Name, Kept, NameHash> kept;
     std::list<Name> lru;
     std::size_t kept_bytes = 0;
+    std::size_t kept_limit = kKeptBytes;    // [ZeroLabs 2026-11-17] kPreloadBytes when preloading
     std::unordered_set<Name, NameHash> failed, queued;
     std::deque<Name> queue;
     // [ZeroLabs 2026-11-16] The whole pack read in the background after Open
-    // when it fits in kKeptBytes: what the game asks for (queue) goes first.
+    // when it fits in kPreloadBytes: what the game asks for (queue) goes first.
     std::deque<Name> preload;
     std::vector<std::thread> readers;   // [ZeroLabs 2026-11-16] 4: one read files one at a time
     bool stop = false;
@@ -474,7 +476,7 @@ struct Pack {
             lru.push_front(name);
             kept[name] = {image, lru.begin()};
             kept_bytes += image->data.size();
-            while (kept_bytes > kKeptBytes && lru.size() > 1) {
+            while (kept_bytes > kept_limit && lru.size() > 1) {
                 auto old = kept.find(lru.back());
                 kept_bytes -= old->second.image->data.size();
                 kept.erase(old);
@@ -530,13 +532,21 @@ std::size_t Open(const std::string& directory) {
         // [ZeroLabs 2026-11-16] The whole pack into memory in the background
         // when it fits: a scene change asked for ~1,000 textures at once and
         // showed the originals for about a second while they were read.
+        // [ZeroLabs 2026-11-17] Only with the texture_pack_preload setting on
+        // (off by default): it costs as much RAM as the pack's size.
         std::uintmax_t total = 0;
         for (const auto& [name, file] : pack.files) total += fs::file_size(file.path, error);
         pack.preload.clear();
-        if (total <= kKeptBytes)
+        const bool wanted = SettingOn("texture_pack_preload", false);
+        const bool fits = total <= kPreloadBytes;
+        const bool preload = wanted && fits;
+        pack.kept_limit = preload ? kPreloadBytes : kKeptBytes;
+        if (preload)
             for (const auto& [name, file] : pack.files) pack.preload.push_back(name);
-        std::fprintf(stderr, "[texture pack] %.1f GB%s\n", double(total) / (1u << 30),
-                     total <= kKeptBytes ? ", read into memory in the background" : "");
+        const char* note = "";
+        if (preload) note = ", read into memory in the background";
+        else if (wanted) note = ", too large to read into memory";
+        std::fprintf(stderr, "[texture pack] %.1f GB%s\n", double(total) / (1u << 30), note);
         if (count && pack.readers.empty())
             for (int i = 0; i < 4; ++i) pack.readers.emplace_back([&pack] { pack.Read(); });
     }
