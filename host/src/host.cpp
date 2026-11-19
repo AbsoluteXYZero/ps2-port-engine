@@ -686,8 +686,8 @@ public:
             int still = 0;
             bool dumped = false;
             // Pictures too: the frames moving on while the window gets none
-            // (the GS thread stopped - Zero's start of Dirge of Cerberus,
-            // frozen on the startup movie, frames to 894, pictures to ~380).
+            // (the GS thread stopped - a start of Dirge of Cerberus frozen
+            // on the startup movie, frames to 894, pictures to ~380).
             u64 last_pictures = PicturesShown();
             int pictures_still = 0;
             bool pictures_dumped = false;

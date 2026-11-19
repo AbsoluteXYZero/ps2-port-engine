@@ -318,7 +318,7 @@ extern u64 g_iteration_ns;              // below: --iteration-ns, what the clock
 
 /* [ZeroLabs 2026-11-15] A recorded session keeps real time. Paced on the
    virtual clock, a machine that cannot run a stretch at full speed slowed
-   the whole game, its sound with it (Zero's first mission: 53-58 blanks a
+   the whole game, its sound with it (the first mission: 53-58 blanks a
    second in its fights and on the Config screen, the sound stretched 15%
    slower), where real time keeps the speed and drops pictures. Live, while
    recording (or PS2HOST_ADAPT_COST=1, a test): late blanks raise the

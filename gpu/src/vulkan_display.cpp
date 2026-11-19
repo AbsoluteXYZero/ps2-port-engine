@@ -751,7 +751,7 @@ bool VulkanDisplay::CreateSwapchain() {
     // redraws, a fullscreen change) a game making exactly 60 a second never
     // drained it: each present waited for a refresh inside the driver,
     // holding NVIDIA's device lock, and the renderer's worker waited on that
-    // lock (70% of its time) - the GS thread 100% held back, Zero's 14-36
+    // lock (70% of its time) - the GS thread 100% held back, 14-36
     // pictures a second. (A lock of the present queue's own did not help:
     // the lock is the driver's.) Same gameplay, no panel, 900 pictures:
     // intervals 99% 16.80 ms, longest 17.61 (FIFO 17.08, 17.97), 0 late.
@@ -1898,8 +1898,8 @@ bool VulkanDisplay::PresentImage(std::uint64_t image, int layout, std::uint32_t 
     Barrier(cmd_, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, kept, VK_ACCESS_TRANSFER_READ_BIT,
             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-    // [ZeroLabs 2026-11-15] Kept for ShowAgain (frame pacing off: Zero's
-    // settings - the panel's changes never reached the screen there).
+    // [ZeroLabs 2026-11-15] Kept for ShowAgain (with frame pacing off, the
+    // panel's changes never reached the screen).
     {
         std::lock_guard<std::mutex> hold_paced(paced_lock_);
         last_shown_ = -1;
