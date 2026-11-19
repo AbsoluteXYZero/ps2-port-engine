@@ -430,6 +430,8 @@ struct Pack {
     // [ZeroLabs 2026-11-16] The whole pack read in the background after Open
     // when it fits in kPreloadBytes: what the game asks for (queue) goes first.
     std::deque<Name> preload;
+    // [ZeroLabs 2026-11-19] The preload wanted, but the pack was off at Open.
+    bool preload_pending = false;
     std::vector<std::thread> readers;   // [ZeroLabs 2026-11-16] 4: one read files one at a time
     bool stop = false;
 
@@ -541,10 +543,19 @@ std::size_t Open(const std::string& directory) {
         const bool fits = total <= kPreloadBytes;
         const bool preload = wanted && fits;
         pack.kept_limit = preload ? kPreloadBytes : kKeptBytes;
-        if (preload)
+        if (preload && g_enabled)
             for (const auto& [name, file] : pack.files) pack.preload.push_back(name);
+        // [ZeroLabs 2026-11-19] Started only while the pack is on: with the
+        // pack off (turned on later by Tab or the panel), its whole size was
+        // read into RAM for nothing. SetEnabled starts it when the pack is
+        // turned on.
+        pack.preload_pending = false;
+        if (preload && !g_enabled) {
+            pack.preload_pending = true;
+        }
         const char* note = "";
-        if (preload) note = ", read into memory in the background";
+        if (preload && g_enabled) note = ", read into memory in the background";
+        else if (preload) note = ", read into memory when the pack is turned on";
         else if (wanted) note = ", too large to read into memory";
         std::fprintf(stderr, "[texture pack] %.1f GB%s\n", double(total) / (1u << 30), note);
         if (count && pack.readers.empty())
@@ -561,6 +572,17 @@ void SetBlockCompression(bool on) { g_block_compression = on; }
 bool Enabled() { return g_enabled; }
 void SetEnabled(bool on) {
     if (g_enabled.exchange(on) != on) ++g_generation;
+    // [ZeroLabs 2026-11-19] The preload that waited for the pack to be on.
+    if (!on) return;
+    Pack& pack = ThePack();
+    {
+        std::lock_guard<std::mutex> hold(pack.lock);
+        if (!pack.preload_pending) return;
+        pack.preload_pending = false;
+        for (const auto& [name, file] : pack.files) pack.preload.push_back(name);
+    }
+    std::fprintf(stderr, "[texture pack] turned on: read into memory in the background\n");
+    pack.wake.notify_all();
 }
 u64 Generation() { return g_generation; }
 
