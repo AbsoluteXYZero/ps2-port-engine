@@ -525,6 +525,37 @@ def jump_targets(image: bytes, base: int, code) -> set:
     return targets
 
 
+def _reachable(code, by_address, entries):
+    """[ZeroLabs 2026-11-25] The addresses control can reach from `entries`, or
+    None when a register jump (a switch's `jr`) could reach any of them."""
+    if any(ins.mnemonic in ("jr", "jalr") and ins.rs != 31 and not ins.is_call for ins in code):
+        return None
+    reached = set()
+    pending = list(entries)
+    while pending:
+        at = pending.pop()
+        if at in reached or at not in by_address:
+            continue
+        reached.add(at)
+        ins = by_address[at]
+        if not ins.is_valid:
+            continue
+        unconditional = ins.is_jump and not ins.is_call
+        if ins.has_delay_slot:
+            # The delay slot runs with its branch: it is reached, but control does
+            # not fall on from it. What follows an unconditional transfer's slot
+            # is reached only as a target.
+            if at + 4 in by_address:
+                reached.add(at + 4)
+            if ins.target is not None and ins.target >= 0:
+                pending.append(ins.target)
+            if not unconditional:
+                pending.append(at + 8)
+        else:
+            pending.append(at + 4)
+    return reached
+
+
 def lift_function(image: bytes, base: int, start: int, end: int, chunks=()) -> str:
     """The C++ definition of one function; raises Refused if it cannot be lifted.
 
@@ -544,6 +575,18 @@ def lift_function(image: bytes, base: int, start: int, end: int, chunks=()) -> s
         code += [DISASM.decode(word, first + 4 * i) for i, word in enumerate(words)]
     by_address = {ins.addr: ins for ins in code}
     starts = {first: last for first, last in ranges}
+
+    # [ZeroLabs 2026-11-25] A word that is not an instruction does not refuse the
+    # function when no path reaches it: it is lifted as a nop. Dirge of Cerberus's
+    # disc modules start with a stub (nop, nop, b +0x80) that jumps over a header
+    # word at +0x40; on the US disc that word decoded as an instruction by chance,
+    # on the European disc it does not. Only functions refused before can change.
+    if any(not ins.is_valid for ins in code):
+        reached = _reachable(code, by_address, [first for first, _last in ranges])
+        if reached is not None:
+            code = [ins if ins.is_valid or ins.addr in reached else DISASM.decode(0, ins.addr)
+                    for ins in code]
+            by_address = {ins.addr: ins for ins in code}
 
     for ins in code:
         if not ins.is_valid:

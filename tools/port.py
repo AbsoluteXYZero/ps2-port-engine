@@ -198,6 +198,16 @@ def discovered_functions(game, path: str, pairs=None) -> dict:
     # in it (Burnout 3's 0x00242AA0 reaches 0x00242BD0 through one).
     lift.use_sections([(image, section.addr)] + [(elf.section_data(s), s.addr) for s in elf.sections
                                                   if s.is_alloc and s.size and s is not section and s.type != 8])
+    # [ZeroLabs 2026-11-25] When code found where it was loaded (run == source)
+    # cannot be translated, it is tried again ending where the next translated
+    # function starts. Dirge of Cerberus's disc modules start with a stub that
+    # jumps into the module's own code; with no limit, that jump read as a branch
+    # inside the stub, which then took in the module's first function and the
+    # header word between them (refused on the European disc). The limit is only
+    # a second try: main-program code (0x00251CF8, 0x00428900) has translated
+    # functions inside it before its return and needs none.
+    lifted_dir = game.path(os.path.join(os.path.dirname(game.generated), "lifted"))
+    known = translated_functions(lifted_dir) if os.path.isdir(lifted_dir) else []
     found = {}
     for run, source in sorted(pairs):
         # The copied code comes from whichever section holds its source, not only .text.
@@ -205,11 +215,25 @@ def discovered_functions(game, path: str, pairs=None) -> dict:
         source_image = image if source_section is section else elf.section_data(source_section)
         offset = source - source_section.addr
         code = source_image[offset:offset + gaps.MAX_FUNCTION]
+        limit = None
+        if run == source:
+            later = [address for address in known if address > run]
+            if later:
+                limit = later[0]
         try:
             length = gaps.function_extent(code, run, run)
             found[run] = (source, lift.lift_function(code, run, run, run + length))
         except (ValueError, lift.Refused) as exc:
-            print("  cannot translate the code at 0x%08X (from 0x%08X): %s" % (run, source, exc))
+            failure = exc
+            if limit is not None:
+                try:
+                    length = gaps.function_extent(code, run, run, limit)
+                    found[run] = (source, lift.lift_function(code, run, run, run + length))
+                    failure = None
+                except (ValueError, lift.Refused) as again:
+                    failure = again
+            if failure is not None:
+                print("  cannot translate the code at 0x%08X (from 0x%08X): %s" % (run, source, failure))
     return found
 
 
