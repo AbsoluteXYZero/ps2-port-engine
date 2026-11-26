@@ -179,7 +179,12 @@ def _build(sources, work_dir: str, parallel: int) -> str:
         handle.write('cd /d "%s"\n' % work_dir)
         # /O2 for the same reason as the derived code's check; /EHsc for Abort;
         # /bigobj because a lifted file has far more sections than the default allows.
-        handle.write('cl /nologo /std:c++17 /O2 /EHsc /bigobj /MP%d /W3 /LD /I"%s" %s /Fe"%s" '
+        # [ZeroLabs 2026-11-25] PS2RT_VU_INLINE=inline: MSVC with the VU model forced
+        # inline into every COP2 operation of a large lifted function ran for more than
+        # 3 hours on one function; plain inline compiled four of them in 66 seconds.
+        # The results are the same: only the inlining choice changes.
+        handle.write('cl /nologo /std:c++17 /O2 /EHsc /bigobj /MP%d /W3 /LD '
+                     '/DPS2RT_VU_INLINE=inline /I"%s" %s /Fe"%s" '
                      '>lift_build.log 2>&1\n'
                      % (parallel, os.path.join(cppcheck.RUNTIME, "include"),
                         " ".join('"%s"' % p for p in all_sources), dll))

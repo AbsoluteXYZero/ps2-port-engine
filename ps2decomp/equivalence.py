@@ -257,7 +257,10 @@ def _build(paths, work: str) -> str:
     script = os.path.join(work, "build.bat")
     with open(script, "w", encoding="utf-8") as handle:
         handle.write('@echo off\ncall "%s" >nul\ncd /d "%s"\n' % (cppcheck.find_vcvars(), work))
-        handle.write('cl /nologo /std:c++17 /O2 /EHsc /bigobj /MP4 /W1 /LD /I"%s" @"%s" /Fe"%s" '
+        # [ZeroLabs 2026-11-25] PS2RT_VU_INLINE=inline for the reason in liftcheck.py:
+        # forced inlining into a large lifted function held MSVC for hours.
+        handle.write('cl /nologo /std:c++17 /O2 /EHsc /bigobj /MP4 /W1 /LD '
+                     '/DPS2RT_VU_INLINE=inline /I"%s" @"%s" /Fe"%s" '
                      '>build.log 2>&1\nexit /b %%errorlevel%%\n'
                      % (os.path.join(cppcheck.RUNTIME, "include"), response, dll))
     if subprocess.run(["cmd", "/c", script], capture_output=True).returncode or \

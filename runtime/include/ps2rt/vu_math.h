@@ -14,7 +14,13 @@
 #include "ps2rt/types.h"
 
 /* The model's steps, inlined into the interpreter and compiled microprograms. */
-#if defined(_MSC_VER)
+/* [ZeroLabs 2026-11-25] A build can define PS2RT_VU_INLINE itself: lift's check
+   compiles with MSVC, and forced inlining into a lifted function with thousands
+   of COP2 operations held MSVC at /O2 for more than 3 hours on one function
+   (66 seconds for four such functions with plain inline). */
+#if defined(PS2RT_VU_INLINE)
+/* defined by the build */
+#elif defined(_MSC_VER)
 #define PS2RT_VU_INLINE __forceinline
 #else
 #define PS2RT_VU_INLINE inline __attribute__((always_inline))
