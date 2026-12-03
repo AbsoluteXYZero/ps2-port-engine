@@ -22,6 +22,7 @@ import ctypes
 import os
 import re
 import subprocess
+import time
 
 # The runtime rounds floats as the console does (toward zero, denormals
 # flushed: eefpu.cpp, vu0.cpp); the interpreter it is compared against rounds
@@ -139,7 +140,8 @@ def harness_source(functions, typed: bool, externs=()) -> str:
     # The dispatch switch has a case per function - over two thousand - and
     # optimising it ran the compiler out of heap. Only the generated code has to be
     # checked at /O2; the harness that calls it does not.
-    lines = ['#pragma optimize("", off)', '#include "ps2rt/generated.h"']
+    # [ZeroLabs 2026-12-03] setjmp.h: b3_call's stop point (the time limit).
+    lines = ['#pragma optimize("", off)', "#include <setjmp.h>", '#include "ps2rt/generated.h"']
     if typed:
         lines.append('#include "types.h"')
     lines += ["", "namespace generated {"]
@@ -160,6 +162,30 @@ def harness_source(functions, typed: bool, externs=()) -> str:
         "static u32 g_sp = 0x%08X;  /* the interpreter's default stack top */"
         % layout.CURRENT.stack_top,
         "",
+        # [ZeroLabs 2026-12-03] A time limit for one call. A loop in compiled
+        # code has no step limit: one ran for hours in a check (Dirge of
+        # Cerberus SLPM-66271, func_002DC600). Its memory reads come through the
+        # callbacks, so Python asks for a stop there (b3_stop) and the wrappers
+        # below jump back to b3_call when the callback returns. A loop that
+        # never reads memory or calls is still not stopped.
+        "static jmp_buf g_stop_point;",
+        "static volatile int g_stop = 0;",
+        "static void StopIfAsked() { if (g_stop) longjmp(g_stop_point, 1); }",
+        "static u64 HarnessRead(u32 a, u32 size, u32 is_signed) {",
+        "    u64 value = g_read(a, size, is_signed);",
+        "    StopIfAsked();",
+        "    return value;",
+        "}",
+        "static void HarnessWrite(u32 a, u64 v, u32 size) {",
+        "    g_write(a, v, size);",
+        "    StopIfAsked();",
+        "}",
+        "static u64 HarnessCall(u32 address, const u64* arguments, u32 stack_top, u32 float_result) {",
+        "    u64 value = g_call(address, arguments, stack_top, float_result);",
+        "    StopIfAsked();",
+        "    return value;",
+        "}",
+        "",
         "namespace generated {",
         "u64 StackEnter(u32 size) { g_sp -= size; return g_sp; }",
         "u64 CallPointer(u32 address, u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5,",
@@ -167,7 +193,7 @@ def harness_source(functions, typed: bool, externs=()) -> str:
         "                u64 f6, u64 f7) {",
         "    u64 vector[17] = {a0, a1, a2, a3, a4, a5, a6, a7,",
         "                      f0, f1, f2, f3, f4, f5, f6, f7, 0};",
-        "    return g_call(address, vector, g_sp, 0);",
+        "    return HarnessCall(address, vector, g_sp, 0);",
         "}",
         "void StackLeave(u32 size) { g_sp += size; }",
     ]
@@ -181,11 +207,11 @@ def harness_source(functions, typed: bool, externs=()) -> str:
         # Callees run at the caller's $sp, as in the original and the model
         # (paths.Execution): StackEnter has taken the derived function's frame.
         if returns_float:
-            lines.append("    return (u32)g_call(0x%08X, vector, g_sp, 1);" % address)
+            lines.append("    return (u32)HarnessCall(0x%08X, vector, g_sp, 1);" % address)
         else:
-            lines.append("    return g_call(0x%08X, vector, g_sp, 0);" % address)
+            lines.append("    return HarnessCall(0x%08X, vector, g_sp, 0);" % address)
         lines.append("}")
-    lines += port_memory("g_read(a, size, is_signed)", "g_write(a, v, size)")
+    lines += port_memory("HarnessRead(a, size, is_signed)", "HarnessWrite(a, v, size)")
     lines += [
         "}",
         "",
@@ -195,11 +221,19 @@ def harness_source(functions, typed: bool, externs=()) -> str:
         "    g_call = c;",
         "}",
         "",
-        "/* Returns 1 with *result set, 2 for a void function, 0 if unknown. */",
+        'extern "C" __declspec(dllexport) void b3_stop(void) { g_stop = 1; }',
+        "",
+        "/* Returns 1 with *result set, 2 for a void function, 0 if unknown,",
+        "   3 if b3_stop stopped it. */",
         'extern "C" __declspec(dllexport) int b3_call(u32 address, const u64* args, s32* result) {',
         # Every case starts at the stack top: a path that traps returns without
         # its StackLeave.
         "    g_sp = 0x%08X;" % layout.CURRENT.stack_top,
+        "    g_stop = 0;",
+        "    if (setjmp(g_stop_point) != 0) {",
+        "        g_stop = 0;",
+        "        return 3;",
+        "    }",
         "    switch (address) {",
     ]
     for address, name, return_type, indices, _params in functions:
@@ -263,9 +297,15 @@ def build(generated_path: str, runtime_sources, include_dir: str, work_dir: str)
 class CompiledFunctions:
     """The compiled library, with memory routed to an interpreter's memory."""
 
-    def __init__(self, dll_path: str, machine, budget: int = 100_000) -> None:
+    def __init__(self, dll_path: str, machine, budget: int = 100_000,
+                 time_limit: float = 30.0) -> None:
         self.machine = machine
         self.budget = budget
+        # [ZeroLabs 2026-12-03] Seconds one call may run before it is stopped
+        # (see b3_stop in the harness). A normal case takes milliseconds.
+        self.time_limit = time_limit
+        self.deadline = None
+        self.stop_asked = False
         self.memory = machine.memory
         # Keep the callback objects alive for as long as the library can call them.
         self._read = READ_CALLBACK(self._on_read)
@@ -277,9 +317,21 @@ class CompiledFunctions:
         self.library.b3_call.argtypes = [
             ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_int32)
         ]
+        self.library.b3_stop.restype = None
+        self.library.b3_stop.argtypes = []
         self.error = None
 
+    # [ZeroLabs 2026-12-03] Each callback asks the harness to stop once the
+    # call's deadline is past; the harness stops when the callback returns.
+    def _check_deadline(self):
+        if self.deadline is None or self.stop_asked:
+            return
+        if time.monotonic() > self.deadline:
+            self.stop_asked = True
+            self.library.b3_stop()
+
     def _on_read(self, address, size, signed):
+        self._check_deadline()
         try:
             return self.memory.read_int(address, size, bool(signed)) & MASK64
         except Exception as exc:     # an exception cannot cross the C boundary
@@ -289,12 +341,14 @@ class CompiledFunctions:
     def _on_write(self, address, value, size):
         # Written straight to memory, inside the verifier's journal: a callee run
         # later in the same function must see it, as it would on the console.
+        self._check_deadline()
         try:
             self.memory.write_int(address, value & ((1 << (8 * size)) - 1), size)
         except Exception as exc:
             self.error = exc
 
     def _on_call(self, address, arguments, stack_top, float_result):
+        self._check_deadline()
         try:
             self.machine.call(address, [arguments[i] for i in range(17)],
                               max_instructions=self.budget, stack_top=stack_top)
@@ -312,7 +366,13 @@ class CompiledFunctions:
             values = (ctypes.c_uint64 * 17)(
                 *[(a & MASK64) for a in (list(args) + [0] * 17)[:17]])
             result = ctypes.c_int32(0)
+            # [ZeroLabs 2026-12-03] The call's time limit (see _check_deadline).
+            self.deadline = time.monotonic() + self.time_limit
+            self.stop_asked = False
             kind = self.library.b3_call(address, values, ctypes.byref(result))
+            self.deadline = None
+            if kind == 3:
+                raise TimeoutError("0x%08X ran past %.0fs" % (address, self.time_limit))
             if self.error is not None:
                 raise self.error
             if kind == 0:

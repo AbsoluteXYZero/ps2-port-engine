@@ -1733,9 +1733,31 @@ def check_compiled(verified, machine, out_dir: str, database: dict, work: str,
         raise SystemExit("emitted source still does not compile after dropping functions")
     compiled = cppcheck.CompiledFunctions(dll, machine)
 
+    # [ZeroLabs 2026-12-03] Progress, and the function a long check is in: the
+    # compiled code runs natively with no step limit, and one run went on for
+    # 2.5 hours with nothing printed (Dirge of Cerberus, SLPM-66271).
+    import threading
+    current = {"address": None, "since": time.time(), "index": 0}
+    stop_watch = threading.Event()
+
+    def watch():
+        reported = None
+        while not stop_watch.wait(30):
+            address = current["address"]
+            if address is not None and address != reported and time.time() - current["since"] > 120:
+                print("  still checking func_%08X (%d of %d) after %.0fs"
+                      % (address, current["index"], len(verified), time.time() - current["since"]), flush=True)
+                reported = address
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+
     kept, disagreed, untestable = [], [], []
-    for item in verified:
+    for index, item in enumerate(verified):
         func = item[0]
+        current.update(address=func["addr"], since=time.time(), index=index + 1)
+        if (index + 1) % 500 == 0:
+            print("  compiled check: %d of %d" % (index + 1, len(verified)), flush=True)
         if func["addr"] in EXPECTATIONS:
             arg_sets, profile, recorded = EXPECTATIONS[func["addr"]]
             outcome, tested = run_cases(func, machine, arg_sets, profile,
@@ -1756,6 +1778,8 @@ def check_compiled(verified, machine, out_dir: str, database: dict, work: str,
             disagreed.append(func["addr"])
         else:
             untestable.append(func["addr"])
+    stop_watch.set()
+    current["address"] = None
     print("compiled C++ run against the original: %d agree, %d disagree, %d could not run"
           % (len(kept), len(disagreed), len(untestable)))
     for address in disagreed:
