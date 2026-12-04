@@ -629,9 +629,19 @@ def lift_function(image: bytes, base: int, start: int, end: int, chunks=()) -> s
             dispatched = sorted(a for a in known if a in by_address)
         labels.update(dispatched)
         loop_heads.update(dispatched)
-    for _first, last in ranges[:-1]:
+    # [ZeroLabs 2026-12-03] Every piece, the last one too: a chunk placed before
+    # the function's start can run on into it. That run-off was a TailCall to
+    # the function's own start, so each pass of a loop through the chunk added
+    # a native frame, and a long loop overflowed the stack (Dirge of Cerberus
+    # SLPM-66271, 0x0048A414, saving to the memory card: 33 functions on that
+    # disc, 10 on the US one). A piece that runs on into a range emitted before
+    # it (the pieces are emitted in the order of `ranges`) is a loop: it ticks there.
+    for index, (_first, last) in enumerate(ranges):
         if inside(last):
             labels.add(last)                # a piece that runs on into another
+            into = next(i for i, (low, high) in enumerate(ranges) if low <= last < high)
+            if into <= index:
+                loop_heads.add(last)
 
     lines = ["void %s(lifted::Context& c) {" % name_of(start),
              # Where this function returns to: a tail transfer to code it does not
@@ -700,7 +710,11 @@ def lift_function(image: bytes, base: int, start: int, end: int, chunks=()) -> s
             lines.append("    goto L_%08X;" % after if inside(after) else
                          "    lifted::TailCall(c, 0x%08Xu, entry_ra, entry_sp); return;" % after)
             labels.add(after) if inside(after) else None
-    lines.append("    lifted::TailCall(c, 0x%08Xu, entry_ra, entry_sp);  /* runs off the end */" % running)
+    # [ZeroLabs 2026-12-03] Into this function's own code: a goto (see the labels above).
+    if inside(running):
+        lines.append("    goto L_%08X;  /* runs on into its own code */" % running)
+    else:
+        lines.append("    lifted::TailCall(c, 0x%08Xu, entry_ra, entry_sp);  /* runs off the end */" % running)
     if dispatch:
         # One switch for every jr through a register: a copy at each would be
         # tens of thousands of cases apiece in a big function - beyond what a
