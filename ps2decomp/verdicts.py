@@ -30,11 +30,13 @@ import os
 
 # Modules that only produce the text being verified: the text is in every key, so
 # a change to them invalidates exactly the verdicts whose text changes.
-TEXT_ONLY = {"structure.py", "liveness.py", "naming.py", "signatures.py"}
+# [ZeroLabs 2026-12-03] lift.py is one: verification never imports it. With it in
+# the environment, a lifter fix that changed 20 functions verified all 11914 again.
+TEXT_ONLY = {"structure.py", "liveness.py", "naming.py", "signatures.py", "lift.py"}
 
 # Where verification starts; everything they import from the engine is part of
 # the environment, and nothing else is - the symbolic deriver, for one.
-ROOTS = ("liftverify.py", "testplan.py", "liftcheck.py", "lift.py")
+ROOTS = ("liftverify.py", "testplan.py", "liftcheck.py")
 
 
 def _imports(path: str) -> set:

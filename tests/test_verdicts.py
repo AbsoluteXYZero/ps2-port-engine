@@ -71,6 +71,14 @@ class TestVerdicts(unittest.TestCase):
         self.assertIn("testplan.py", names)
         self.assertFalse(names & {"paths.py", "symexec.py", "calls.py"})
 
+    def test_the_lifter_is_not_part_of_the_environment(self):
+        # [ZeroLabs 2026-12-03] Its output is in every key; a change to it must
+        # verify only the functions whose text changed.
+        package = os.path.join(REPOSITORY, "engine", "ps2decomp")
+        names = verdicts.modules(package)
+        self.assertNotIn("lift.py", names)
+        self.assertIn("emu.py", names)
+
 
 if __name__ == "__main__":
     unittest.main()
