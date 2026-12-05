@@ -350,12 +350,23 @@ void Gs::WriteRegister(u32 address, u64 value) {
                              Bits(trxreg_, 32, 12));
             if (on_memory) {
                 const u32 w = Bits(trxreg_, 0, 12), h = Bits(trxreg_, 32, 12);
-                if (trxdir_ == 0 || trxdir_ == 2)       // into local memory
-                    Touch(Bits(bitbltbuf_, 32, 14), Bits(bitbltbuf_, 48, 6), Bits(bitbltbuf_, 56, 6),
-                          Bits(trxpos_, 32, 11), Bits(trxpos_, 48, 11), w, h, true);
-                if (trxdir_ == 1 || trxdir_ == 2)       // out of it
+                // [ZeroLabs 2026-12-05] The source first, then the destination.
+                // The destination's touch leaves the blocks it writes in part
+                // with the GPU, to be patched with the copied pixels when the
+                // copy is done (TransferDone); a read touch applies any pending
+                // patch at once. With the destination first, a local copy (2)
+                // patched the GPU with the destination's OLD pixels and left
+                // the new ones on the CPU only: the GPU's old copy came back at
+                // the next sync. Dirge of Cerberus (European disc) copies its
+                // cleared 448x512 CT24 buffer onto the one shown after a movie;
+                // the screen kept the copy before the clear, colored noise for
+                // ~5 s (the software GS showed black).
+                if (trxdir_ == 1 || trxdir_ == 2)       // out of local memory
                     Touch(Bits(bitbltbuf_, 0, 14), Bits(bitbltbuf_, 16, 6), Bits(bitbltbuf_, 24, 6),
                           Bits(trxpos_, 0, 11), Bits(trxpos_, 16, 11), w, h, false);
+                if (trxdir_ == 0 || trxdir_ == 2)       // into it
+                    Touch(Bits(bitbltbuf_, 32, 14), Bits(bitbltbuf_, 48, 6), Bits(bitbltbuf_, 56, 6),
+                          Bits(trxpos_, 32, 11), Bits(trxpos_, 48, 11), w, h, true);
             }
             if (trxdir_ == 2) {
                 LocalToLocal();
