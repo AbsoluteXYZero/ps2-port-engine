@@ -1970,11 +1970,17 @@ void OnDraw(const gs::Gs::DrawCall& call) {
     // through memory, at 1x: Dirge of Cerberus draws its scene as both, ~9,000
     // times in 2,400 frames, and gameplay at 3x came out as the PS2's 448 rows
     // stretched. (PS2HOST_GPU_CT24_SHARE=0: two images, as before.)
+    // [ZeroLabs 2026-12-05] FRAME's mask first, then the alpha byte added to
+    // it. The mask was set after the alpha byte and replaced it: every 24-bit
+    // draw wrote the alpha byte on the GPU, and its write-back put that over
+    // memory. The original Japanese disc keeps its kanji font (T4HH and T4HL)
+    // in the alpha byte of its 24-bit screen buffers: half the kanji came
+    // out as white boxes or gaps (the software GS drew them all).
+    state.fbmsk = u32(c.frame >> 32);
     if (ShareCt24() && frame_psm == gs::PSMCT24) {
         state.psm = gs::PSMCT32;
         state.fbmsk |= 0xFF000000u;
     }
-    state.fbmsk = u32(c.frame >> 32);
     state.width = frame_width;
     state.height = frame_height;
     state.scissor_x0 = scissor_x0;
