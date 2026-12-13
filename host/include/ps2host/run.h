@@ -472,6 +472,10 @@ struct PcMenuRow {
     bool gap_before = false;
 };
 void AddPcMenuRows(const std::vector<PcMenuRow>& rows);
+// [ZeroLabs 2026-12-13] A host row (by its label, "Frame pacing") that the
+// game does not offer, in the panel and in PcSettings. Its setting keeps its
+// value; pc_settings.ini still changes it.
+void HidePcMenuRow(const std::string& label);
 /* The PC settings for a game's own menu (a port's PC SETTINGS screen): each
    one's short name and value in capitals (RESOLUTION, 2X) and a line of help;
    a texture pack's only when one is loaded. StepPcSetting changes the n-th to

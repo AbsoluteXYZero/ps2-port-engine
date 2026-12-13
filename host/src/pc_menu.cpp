@@ -98,13 +98,28 @@ std::vector<PcMenuRow>& GameRows() {
 
 bool IsGameRow(int which) { return which >= kGameRow; }
 
-// The rows shown: a texture pack's only when one is loaded; the game's;
-// then Close.
+// [ZeroLabs 2026-12-13] The host's rows a game does not offer
+// (HidePcMenuRow), by label.
+std::vector<std::string>& HiddenRows() {
+    static std::vector<std::string> hidden;
+    return hidden;
+}
+
+bool IsHidden(const char* label) {
+    for (const std::string& hidden : HiddenRows())
+        if (hidden == label) return true;
+    return false;
+}
+
+// The rows shown: a texture pack's only when one is loaded, none the game
+// hides; the game's; then Close.
 std::vector<int> Rows() {
     std::vector<int> rows;
     const auto& c = Choices();
-    for (int i = 0; i < int(c.size()); ++i)
+    for (int i = 0; i < int(c.size()); ++i) {
+        if (IsHidden(c[i].label)) continue;
         if (std::string(c[i].label) != "Texture pack" || texture_pack::Count()) rows.push_back(i);
+    }
     for (int i = 0; i < int(GameRows().size()); ++i) rows.push_back(kGameRow + i);
     rows.push_back(-1);
     return rows;
@@ -348,5 +363,9 @@ void UpdatePcMenu() {
 void AddPcMenuRows(const std::vector<PcMenuRow>& rows) {
     for (const PcMenuRow& row : rows) GameRows().push_back(row);
 }
+
+// [ZeroLabs 2026-12-13] A host row the game does not offer: its setting stays
+// at its value (pc_settings.ini still changes it).
+void HidePcMenuRow(const std::string& label) { HiddenRows().push_back(label); }
 
 }  // namespace ps2host
