@@ -331,6 +331,17 @@ bool TakeHostMouse(HostMouseState* state) {
     return ok;
 }
 
+// [ZeroLabs 2026-12-13] The controllers' gyro turn since the last call
+// (radians: x pitch, y yaw, z roll). Not recorded for --replay-input: a
+// recorded session played with gyro aim does not replay the same.
+bool TakeHostGyro(float* x, float* y, float* z) {
+    *x = *y = *z = 0.0f;
+#ifdef PS2HOST_VULKAN
+    if (g_display) return g_display->TakeGyro(x, y, z);
+#endif
+    return false;
+}
+
 // The game's pointer (SetHostCursor), kept for a window opened after it is set.
 struct CursorArt {
     std::vector<u32> rgba;

@@ -570,6 +570,11 @@ struct HostMouseState {
     float dx = 0.0f, dy = 0.0f;     // relative motion since the last call (mouse look)
 };
 bool TakeHostMouse(HostMouseState* state);
+/* [ZeroLabs 2026-12-13] How far the controllers' gyros turned since the last
+   call, in radians, by SDL's axes: x pitch (positive tilts the top up), y yaw
+   (positive turns left), z roll. False (all 0) when no controller has a gyro.
+   Not recorded for --replay-input. */
+bool TakeHostGyro(float* x, float* y, float* z);
 /* Mouse look: the pointer held to the window and hidden while on (and the
    window has the focus), its motion in TakeHostMouse's dx, dy. */
 void CaptureHostMouse(bool on);

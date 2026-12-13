@@ -27,6 +27,7 @@
 #include "smaa_weights_comp.h"
 
 #include <algorithm>
+#include <map>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -245,6 +246,16 @@ public:
     }
     void ShowGameCursor(bool on) override { cursor_wanted_.store(on); }
     void CaptureMouse(bool on) override { capture_wanted_.store(on); }
+    // [ZeroLabs 2026-12-13] The gyros' turn since the last take (Pump adds
+    // each sensor event's rate times its time step).
+    bool TakeGyro(float* x, float* y, float* z) override {
+        std::lock_guard<std::mutex> hold(gyro_lock_);
+        *x = gyro_turn_[0];
+        *y = gyro_turn_[1];
+        *z = gyro_turn_[2];
+        gyro_turn_[0] = gyro_turn_[1] = gyro_turn_[2] = 0.0f;
+        return gyro_seen_;
+    }
     void SaveRecentPictures(const std::string& dir) override;
     void SetFrameTag(std::uint64_t frame) override { frame_tag_.store(frame); }
     void SetPresentObserver(PresentObserver observer) override {
@@ -257,6 +268,12 @@ private:
     // the window, in pixels, as the last present put it.
     std::mutex mouse_lock_;
     MouseState mouse_;
+    // [ZeroLabs 2026-12-13] TakeGyro's: the turn added up (radians), each
+    // controller's last sensor time (ns, SDL's) for the step.
+    std::mutex gyro_lock_;
+    float gyro_turn_[3] = {0.0f, 0.0f, 0.0f};
+    bool gyro_seen_ = false;
+    std::map<std::uint32_t, std::uint64_t> gyro_last_ns_;
     // CaptureMouse: wanted (any thread), and as set on the window (events').
     std::atomic<bool> capture_wanted_{false};
     bool capture_set_ = false;
@@ -2764,9 +2781,30 @@ bool VulkanDisplay::Pump() {
                     g.pad = pad;
                     g.id = e.gdevice.which;
                     pads_.push_back(g);
-                    std::fprintf(stderr, "[window] controller %u: %s\n", unsigned(g.id), SDL_GetGamepadName(pad));
+                    // [ZeroLabs 2026-12-13] Its gyro, when it has one (a
+                    // DualShock 4, DualSense, Switch Pro; no Xbox pad):
+                    // SDL sends its readings as events from now on.
+                    const bool gyro = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) &&
+                                      SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true);
+                    std::fprintf(stderr, "[window] controller %u: %s%s\n", unsigned(g.id), SDL_GetGamepadName(pad),
+                                 gyro ? " (gyro)" : "");
                 }
             }
+        }
+        // [ZeroLabs 2026-12-13] A gyro reading: its rate (radians a second)
+        // times the time since that controller's last reading. The first
+        // reading of a controller only starts its clock; a gap over 100 ms
+        // (the sensor paused) counts as 100 ms at most.
+        if (e.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE && e.gsensor.sensor == SDL_SENSOR_GYRO) {
+            const std::uint64_t now_ns = e.gsensor.sensor_timestamp ? e.gsensor.sensor_timestamp : e.gsensor.timestamp;
+            std::lock_guard<std::mutex> hold(gyro_lock_);
+            gyro_seen_ = true;
+            auto last = gyro_last_ns_.find(e.gsensor.which);
+            if (last != gyro_last_ns_.end() && now_ns > last->second) {
+                const double step = std::min(0.1, double(now_ns - last->second) / 1e9);
+                for (int axis = 0; axis < 3; ++axis) gyro_turn_[axis] += float(e.gsensor.data[axis] * step);
+            }
+            gyro_last_ns_[e.gsensor.which] = now_ns;
         }
         if (e.type == SDL_EVENT_GAMEPAD_REMOVED) {
             std::lock_guard<std::mutex> hold(pads_lock_);

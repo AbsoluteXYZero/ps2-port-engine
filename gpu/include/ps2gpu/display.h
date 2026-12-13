@@ -219,6 +219,11 @@ public:
        (dx, dy) - mouse look; let go with false, and while the window has
        not the focus. */
     virtual void CaptureMouse(bool on) { (void)on; }
+    /* [ZeroLabs 2026-12-13] The controllers' gyros: how far they turned since
+       the last TakeGyro, in radians, about their own x (pitch: positive
+       tilts the top up, by SDL's axes), y (yaw: positive turns left) and z
+       (roll). False when no controller has a gyro. */
+    virtual bool TakeGyro(float* x, float* y, float* z) { (void)x, (void)y, (void)z; return false; }
     /* The last pictures shown (about two seconds, at 640x448), written to
        `dir` as recent_<n>_shown_<count>.bmp, oldest first - with a capture:
        a glitch as the player saw it. */
