@@ -117,7 +117,14 @@ def overlays_source(game, out: str, pairs=()) -> str:
         lifted_here = set(translated_functions(translated))
         mine = {(run, source) for run, source in pairs if source == run and run not in lifted_here
                 and overlay.in_code(part.code_ranges, run)}
-        found = discovered_functions(part, "", mine) if mine else {}
+        # [ZeroLabs 2026-12-13] A found function's size is the length translated.
+        # With size 0, the host checked only its first 16 bytes; Dirge of
+        # Cerberus's modules all load at 0x00AA0000 and start with the same 16
+        # bytes, so the first module in the table with a found entry stub took
+        # every later module's entry, and its jump went into code not loaded
+        # (US: boss_z158 ran boss_z139's stub, a call to 0x00AA1EA0).
+        found_lengths = {}
+        found = discovered_functions(part, "", mine, found_lengths) if mine else {}
         if found:
             wrapper = "%s_discovered.cpp" % space
             wrappers.add(wrapper)
@@ -140,6 +147,10 @@ def overlays_source(game, out: str, pairs=()) -> str:
         section = elf.exec_sections[0]
         image = elf.section_data(section)
         sizes = {f["addr"]: f["size"] for f in part.load_database()["functions"]}
+        # [ZeroLabs 2026-12-13]
+        for address, length in found_lengths.items():
+            if not sizes.get(address):
+                sizes[address] = length
         names = {a: v[0] for a, v in naming.load(
             part.path(os.path.join(os.path.dirname(part.status), "names.csv"))).items()}
         label = os.path.basename(os.path.normpath(part.directory))
@@ -183,7 +194,9 @@ def discovered_pairs(path: str) -> set:
                 (line.split() for line in handle if line.strip())}
 
 
-def discovered_functions(game, path: str, pairs=None) -> dict:
+# [ZeroLabs 2026-12-13] `lengths` (optional): filled with {run address: bytes
+# translated}, for an overlay's dispatch table.
+def discovered_functions(game, path: str, pairs=None, lengths=None) -> dict:
     """{run address: C++} for the code runs found copied at run time, translated
     at their run addresses from the executable's bytes - or, for an overlay
     (`game` is one), from the overlay's, given its `pairs`."""
@@ -234,6 +247,9 @@ def discovered_functions(game, path: str, pairs=None) -> dict:
                     failure = again
             if failure is not None:
                 print("  cannot translate the code at 0x%08X (from 0x%08X): %s" % (run, source, failure))
+        # [ZeroLabs 2026-12-13]
+        if lengths is not None and run in found:
+            lengths[run] = length
     return found
 
 
