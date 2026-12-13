@@ -1,8 +1,16 @@
 #include "ps2host/disc.h"
 
+#include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <string>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <winioctl.h>
 
 namespace ps2host {
 
@@ -27,6 +35,144 @@ std::string Bare(std::string name) {
 
 Disc::~Disc() {
     if (file_) std::fclose(file_);
+    CloseDrive();
+}
+
+// [ZeroLabs 2026-12-13] The player's own disc in a drive, read as raw 2048-byte
+// sectors through \\.\E: (no administrator rights needed for an optical drive).
+bool Disc::IsDrivePath(const std::string& path) {
+    std::string rest = path;
+    if (rest.rfind("\\\\.\\", 0) == 0) rest = rest.substr(4);
+    if (rest.size() == 3 && (rest[2] == '\\' || rest[2] == '/')) rest.resize(2);
+    return rest.size() == 2 && std::isalpha(static_cast<unsigned char>(rest[0])) && rest[1] == ':';
+}
+
+bool Disc::OpenDrive(const std::string& path) {
+    std::string rest = path;
+    if (rest.rfind("\\\\.\\", 0) == 0) rest = rest.substr(4);
+    const std::string device = std::string("\\\\.\\") + rest[0] + ":";
+    HANDLE handle = CreateFileA(device.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                OPEN_EXISTING, 0, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return false;
+    drive_ = handle;
+    drive_name_ = device;
+    // Sector 16, the volume descriptor: an empty drive opens, but this read
+    // fails. Kept, to know the same disc when one is put back.
+    drive_volume_.assign(kSectorSize, 0);
+    if (!ReadDriveSectors(16, 1, drive_volume_.data())) {
+        CloseDrive();
+        return false;
+    }
+    // The disc's size from the drive; without it, the volume's own size
+    // (the primary volume descriptor's sector count, at 80).
+    GET_LENGTH_INFORMATION length{};
+    DWORD returned = 0;
+    if (DeviceIoControl(handle, IOCTL_DISK_GET_LENGTH_INFO, nullptr, 0, &length, sizeof length, &returned,
+                        nullptr) &&
+        length.Length.QuadPart > 0) {
+        size_ = u64(length.Length.QuadPart);
+    } else {
+        size_ = u64(Le32(&drive_volume_[80])) * kSectorSize;
+    }
+    return true;
+}
+
+void Disc::CloseDrive() {
+    if (drive_) CloseHandle(drive_);
+    drive_ = nullptr;
+    drive_name_.clear();
+    drive_sectors_.clear();
+    drive_volume_.clear();
+}
+
+// One read from the drive into `out`, no retry: false when the drive fails
+// (no disc, the tray open, a scratch).
+bool Disc::ReadDriveSectors(u32 lsn, u32 count, u8* out) {
+    static const bool log = std::getenv("PS2HOST_DISC_LOG") != nullptr;
+    // The device wants an aligned buffer: VirtualAlloc's is page-aligned.
+    const DWORD bytes = DWORD(count) * kSectorSize;
+    u8* buffer = static_cast<u8*>(VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!buffer) return false;
+    OVERLAPPED at{};
+    const u64 position = u64(lsn) * kSectorSize;
+    at.Offset = DWORD(position);
+    at.OffsetHigh = DWORD(position >> 32);
+    DWORD got = 0;
+    const auto start = std::chrono::steady_clock::now();
+    const bool ok = ::ReadFile(drive_, buffer, bytes, &got, &at) && got == bytes;
+    if (log) {
+        const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        std::fprintf(stderr, "[disc] drive read %u sectors at %u: %.1f ms%s\n", count, lsn, ms, ok ? "" : " - failed");
+    }
+    if (ok) std::memcpy(out, buffer, bytes);
+    VirtualFree(buffer, 0, MEM_RELEASE);
+    return ok;
+}
+
+// [ZeroLabs 2026-12-13] A read failed while the game plays (the disc taken
+// out): ask for the disc and wait, as a console does. The game waits for
+// the read meanwhile. Only the disc the game started from is taken back:
+// its volume descriptor must be the same. False: the player gave up.
+bool Disc::WaitForDisc() {
+    std::string text = "The game disc cannot be read from drive " + drive_name_.substr(4) +
+                       ".\n\nPut the disc in the drive, then click Retry.";
+    for (;;) {
+        const int answer = MessageBoxA(nullptr, text.c_str(), "Dirge of Cerberus: the disc",
+                                       MB_RETRYCANCEL | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+        if (answer != IDRETRY) return false;
+        // A disc changed under an open handle can keep failing: open it again.
+        if (drive_) CloseHandle(drive_);
+        drive_ = CreateFileA(drive_name_.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                             OPEN_EXISTING, 0, nullptr);
+        if (drive_ == INVALID_HANDLE_VALUE) {
+            drive_ = nullptr;
+            continue;
+        }
+        std::vector<u8> volume(kSectorSize);
+        if (!ReadDriveSectors(16, 1, volume.data())) continue;
+        if (volume == drive_volume_) return true;
+        text = "The disc in drive " + drive_name_.substr(4) +
+               " is not the one the game started from.\n\nPut the game's disc in the drive, then click Retry.";
+    }
+}
+
+bool Disc::ReadDrive(u64 offset, u64 length, u8* out) {
+    if (length == 0) return true;
+    std::lock_guard<std::mutex> hold(drive_lock_);
+    const u32 first = u32(offset / kSectorSize);
+    const u32 last = u32((offset + length - 1) / kSectorSize);
+    // The sectors not read before, in runs: one drive read for each run.
+    for (u32 lsn = first; lsn <= last;) {
+        if (drive_sectors_.count(lsn)) {
+            ++lsn;
+            continue;
+        }
+        u32 run = 1;
+        while (lsn + run <= last && run < 256 && !drive_sectors_.count(lsn + run)) ++run;
+        std::vector<u8> bytes(std::size_t(run) * kSectorSize);
+        // [ZeroLabs 2026-12-13] A failed read: the disc asked for, then the
+        // read again.
+        while (!drive_ || !ReadDriveSectors(lsn, run, bytes.data())) {
+            if (!WaitForDisc()) return false;
+        }
+        for (u32 i = 0; i < run; ++i) {
+            auto sector = std::make_unique<u8[]>(kSectorSize);
+            std::memcpy(sector.get(), bytes.data() + std::size_t(i) * kSectorSize, kSectorSize);
+            drive_sectors_[lsn + i] = std::move(sector);
+        }
+        lsn += run;
+    }
+    // Every sector is kept now: copy the bytes asked for out of them.
+    u64 done = 0;
+    while (done < length) {
+        const u64 position = offset + done;
+        const u32 lsn = u32(position / kSectorSize);
+        const u32 within = u32(position % kSectorSize);
+        const u64 count = std::min<u64>(kSectorSize - within, length - done);
+        std::memcpy(out + done, drive_sectors_[lsn].get() + within, std::size_t(count));
+        done += count;
+    }
+    return true;
 }
 
 namespace {
@@ -69,7 +215,14 @@ u8 ToBcd(u32 v) { return u8((v / 10) << 4 | (v % 10)); }
 bool Disc::Open(const std::string& path) {
     if (file_) std::fclose(file_);
     file_ = nullptr;
+    CloseDrive();
     memory_.clear();
+    // [ZeroLabs 2026-12-13] A drive letter: the disc in that drive.
+    if (IsDrivePath(path)) {
+        if (!OpenDrive(path)) return false;
+        DetectFormat();
+        return true;
+    }
     std::string image = path;
     if (image.size() > 4 && Upper(image.substr(image.size() - 4)) == ".CUE") {
         image = CueImage(path);
@@ -111,6 +264,8 @@ bool Disc::ReadBytes(u64 offset, u64 length, u8* out) {
         std::memcpy(out, memory_.data() + offset, size_t(length));
         return true;
     }
+    // [ZeroLabs 2026-12-13] The disc in a drive.
+    if (IsDrive()) return ReadDrive(offset, length, out);
     if (!file_ || _fseeki64(file_, s64(offset), SEEK_SET) != 0) return false;
     return std::fread(out, 1, size_t(length), file_) == length;
 }

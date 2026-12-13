@@ -128,6 +128,11 @@ void DeliverIopPacketNow();
    the host clock (virtual under --virtual-time) - a device's time, such as a
    CD read's. */
 void DelayRpcReply(u64 ns);
+// [ZeroLabs 2026-12-13] And not before `ready` says true (asked on the EE's
+// thread, from any time after the call); `before` runs on the EE's thread
+// just before the answer is delivered (a read's bytes into EE memory). For a
+// device the host reads on another thread: the disc in a real drive.
+void HoldRpcReply(std::function<bool()> ready, std::function<void()> before);
 /* Ask for interrupts to be delivered at the running thread's next loop head. */
 void RequestDelivery();
 /* The RPC-end packet answering an RPC request packet, for a server at

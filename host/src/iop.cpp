@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -47,6 +48,10 @@ constexpr u32 kServerBase = 0x00180000u;
 struct Reply {
     std::vector<u8> packet;
     u64 due_ns = 0;                      // not before (ClockNs); 0: at once
+    // [ZeroLabs 2026-12-13] HoldRpcReply's: not before ready() (when set),
+    // and before() just ahead of the delivery.
+    std::function<bool()> ready;
+    std::function<void()> before;
 };
 
 struct Iop {
@@ -55,6 +60,8 @@ struct Iop {
     std::map<u32, u32> servers;          // server id -> pretended IOP address
     std::deque<Reply> replies;           // packets for the EE, not yet delivered
     u64 next_delay_ns = 0;               // DelayRpcReply's, for the next RPC end
+    std::function<bool()> next_ready;    // HoldRpcReply's, for the next RPC end
+    std::function<void()> next_before;
 };
 
 Iop& I() {
@@ -103,7 +110,9 @@ void QueueEnd(const std::vector<u8>& request, u32 answered, u32 server,
     Iop& iop = I();
     const u64 due = iop.next_delay_ns ? ClockNs() + iop.next_delay_ns : 0;
     iop.next_delay_ns = 0;
-    iop.replies.push_back({std::move(packet), due});
+    iop.replies.push_back({std::move(packet), due, std::move(iop.next_ready), std::move(iop.next_before)});
+    iop.next_ready = nullptr;
+    iop.next_before = nullptr;
     RequestDelivery();
 }
 
@@ -266,19 +275,31 @@ void QueueIopPacket(std::vector<u8> packet) {
 
 void DelayRpcReply(u64 ns) { I().next_delay_ns = ns; }
 
+void HoldRpcReply(std::function<bool()> ready, std::function<void()> before) {
+    I().next_ready = std::move(ready);
+    I().next_before = std::move(before);
+}
+
 // Deliver one queued answer: into the EE's receive buffer, then the SIF0 DMA
 // interrupt. False when none is waiting - or the first is not due yet (the
 // IOP answers in order: nothing overtakes it).
 bool IopReplyPending() {
     const Iop& iop = I();
-    return !iop.replies.empty() && iop.receive_buffer && iop.replies.front().due_ns <= ClockNs();
+    if (iop.replies.empty() || !iop.receive_buffer) return false;
+    const Reply& first = iop.replies.front();
+    if (first.due_ns > ClockNs()) return false;
+    // [ZeroLabs 2026-12-13] A held answer: not before its work is done.
+    if (first.ready && !first.ready()) return false;
+    return true;
 }
 
 bool DeliverIopReply() {
     Iop& iop = I();
     if (!IopReplyPending()) return false;
     std::vector<u8> packet = std::move(iop.replies.front().packet);
+    std::function<void()> before = std::move(iop.replies.front().before);
     iop.replies.pop_front();
+    if (before) before();
     flight::Event('A');
     Memory& m = GuestMemory();
     m.WriteBytes(iop.receive_buffer, packet.data(), packet.size());

@@ -9,6 +9,13 @@
  */
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -135,6 +142,54 @@ u64 ReadTimeNs(std::size_t bytes) {
 
 
 
+// [ZeroLabs 2026-12-13] The disc in a real drive: a read takes 100-240 ms
+// (a seek), and done in the call it stopped the game that long - 420 reads
+// in level 1's first 50 s, 23 of 100 half-seconds late against 3 from an
+// image. One worker thread reads, in the order asked; the RPC's answer waits
+// for it (HoldRpcReply), as the console's game waits for its drive.
+class DriveReader {
+public:
+    static DriveReader& Get() {
+        static DriveReader reader;
+        return reader;
+    }
+
+    void Add(std::function<void()> job) {
+        {
+            std::lock_guard<std::mutex> hold(lock_);
+            jobs_.push_back(std::move(job));
+        }
+        wake_.notify_one();
+    }
+
+private:
+    DriveReader() : thread_([this] { Run(); }) { thread_.detach(); }
+
+    void Run() {
+        for (;;) {
+            std::function<void()> job;
+            {
+                std::unique_lock<std::mutex> hold(lock_);
+                wake_.wait(hold, [this] { return !jobs_.empty(); });
+                job = std::move(jobs_.front());
+                jobs_.pop_front();
+            }
+            job();
+        }
+    }
+
+    std::mutex lock_;
+    std::condition_variable wake_;
+    std::deque<std::function<void()>> jobs_;
+    std::thread thread_;
+};
+
+struct DriveRead {
+    std::vector<u8> bytes;
+    bool ok = false;
+    std::atomic<bool> done{false};
+};
+
 std::vector<u8> NCommand(u32 procedure, const std::vector<u8>& data) {
     Memory& m = GuestMemory();
     switch (procedure) {
@@ -142,6 +197,38 @@ std::vector<u8> NCommand(u32 procedure, const std::vector<u8>& data) {
             if (data.size() < 20) return Word(0);
             const u32 lsn = At(data, 0), sectors = At(data, 4), buffer = At(data, 8);
             const u32 pattern = (At(data, 12) >> 16) & 0xFF, ends = At(data, 16);
+            // [ZeroLabs 2026-12-13] From a real drive: read on the worker,
+            // the bytes written to EE memory when the answer is delivered.
+            // Not under the virtual clock: it runs on while the answer waits,
+            // so a scripted run's presses came before the title menu (frame
+            // 3390, not 578). There the read is done in the call, as from an
+            // image: the same frames, the same pictures.
+            if (GuestDisc().IsDrive() && !VirtualClock()) {
+                auto read = std::make_shared<DriveRead>();
+                read->bytes.resize(std::size_t(sectors) * Disc::PatternSize(pattern));
+                DriveReader::Get().Add([read, lsn, sectors, pattern] {
+                    read->ok = GuestDisc().ReadPattern(lsn, sectors, pattern, read->bytes.data());
+                    read->done.store(true, std::memory_order_release);
+                });
+                char text[160];
+                std::snprintf(text, sizeof text, "CD: read %u sectors at %u to 0x%08X (pattern %u, ends 0x%08X), from the drive",
+                              sectors, lsn, buffer, pattern, ends);
+                Note("cd read " + std::to_string(lsn) + " " + std::to_string(buffer), text);
+                auto ready = [read] { return read->done.load(std::memory_order_acquire); };
+                auto before = [read, buffer, ends, lsn] {
+                    if (!read->ok) {
+                        std::fprintf(stderr, "[host] CD: the drive could not read sector %u\n", lsn);
+                        return;
+                    }
+                    Memory& memory = GuestMemory();
+                    memory.WriteBytes(buffer, read->bytes.data(), read->bytes.size());
+                    if (ends)
+                        for (u32 k = 0; k < 16; ++k) memory.Write(ends + k, 0, 1);
+                };
+                HoldRpcReply(ready, before);
+                DelayRpcReply(ReadTimeNs(read->bytes.size()));
+                return Word(1);
+            }
             std::vector<u8> bytes(std::size_t(sectors) * Disc::PatternSize(pattern));
             const bool ok = GuestDisc().IsOpen() &&
                             GuestDisc().ReadPattern(lsn, sectors, pattern, bytes.data());

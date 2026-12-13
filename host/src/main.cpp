@@ -115,6 +115,15 @@ std::vector<std::string> PlayArguments(const char* self) {
             }
         }
     }
+    // [ZeroLabs 2026-12-13] The player's disc in a drive ("E:"): ask for the
+    // disc, not for an image. Cancel: the image picker below.
+    while (ps2host::Disc::IsDrivePath(disc) && !IsGameDisc(disc)) {
+        const std::string text = "Put the " PS2HOST_GAME_NAME " disc (" PS2HOST_GAME_EXECUTABLE ") in drive " +
+                                 disc + ", then click Retry.\n\nCancel: choose a disc image instead.";
+        if (MessageBoxA(nullptr, text.c_str(), PS2HOST_GAME_NAME, MB_RETRYCANCEL | MB_ICONINFORMATION) != IDRETRY) {
+            disc.clear();
+        }
+    }
     while (!IsGameDisc(disc)) {
         if (!disc.empty() && GetFileAttributesA(disc.c_str()) != INVALID_FILE_ATTRIBUTES)
             MessageBoxA(nullptr, ("This is not an image of the " PS2HOST_GAME_NAME " disc "
