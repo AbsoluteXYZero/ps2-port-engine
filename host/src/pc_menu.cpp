@@ -54,11 +54,12 @@ std::string OnOff(bool on) { return on ? "on" : "off"; }
 
 const std::vector<Choice>& Choices() {
     static const std::vector<Choice> choices = {
-        {"Resolution", {"original", "2x", "3x", "4x", "display"},
-         {"Original (640x448)", "2x", "3x", "4x", "The screen's"},
+        // [ZeroLabs 2026-12-13] 5x: fills a 4K screen (2240 of its 2160 lines).
+        {"Resolution", {"original", "2x", "3x", "4x", "5x", "display"},
+         {"Original (640x448)", "2x", "3x", "4x", "5x", "The screen's"},
          [] { return Setting("resolution", "original"); },
          [](const std::string& v) { SetSetting("resolution", v); },
-         "RESOLUTION", {"1X", "2X", "3X", "4X", "AUTO"}, "The resolution the game is drawn at."},
+         "RESOLUTION", {"1X", "2X", "3X", "4X", "5X", "AUTO"}, "The resolution the game is drawn at."},
         {"Aspect ratio", {"4:3", "16:9", "auto"}, {"4:3", "16:9", "Fill the window"},
          [] { return Setting("aspect", "4:3"); },
          [](const std::string& v) { SetWindowAspect(v); },

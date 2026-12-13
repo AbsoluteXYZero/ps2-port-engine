@@ -2382,16 +2382,21 @@ void WriteBmp(const std::string& path, const std::vector<u32>& rgba, u32 stride,
 /* The displayed buffer to the window from the GPU's target (the software
    picture where the GPU has none), on the thread the GS runs on. */
 /* The internal resolution the "resolution" setting asks for (PC SETTINGS):
-   original 1, 2x 2, display as many times the PS2's 448 lines as the window
-   has (at most 4) - times supersampling's factor (ANTI-ALIASING), at most 8
-   in all. */
+   original 1, 2x-5x that many, display the fewest times the PS2's 448 lines
+   that fill the window's (at most 5) - times supersampling's factor
+   (ANTI-ALIASING), at most 8 in all. */
 u32 ResolutionScale(const ps2gpu::Display* display) {
     const std::string wanted = Setting("resolution", "original");
-    // "2x" (the menu's), or 3x and 4x written into the file by hand.
-    if (wanted.size() == 2 && wanted[1] == 'x' && wanted[0] >= '2' && wanted[0] <= '4') return u32(wanted[0] - '0');
+    // [ZeroLabs 2026-12-13] 5x: a 4K screen's 2160 lines need 4.8 times 448;
+    // 4x (1792) was stretched up to them.
+    if (wanted.size() == 2 && wanted[1] == 'x' && wanted[0] >= '2' && wanted[0] <= '5') return u32(wanted[0] - '0');
     if (wanted == "display") {
+        // [ZeroLabs 2026-12-13] Rounded up, not down: the picture is drawn
+        // at least as tall as the window and never stretched up to it (a 4K
+        // screen got 4x, 1792 lines, for 2160).
         const u32 lines = display ? display->PixelHeight() : 0;
-        return std::min(4u, std::max(1u, lines / 448u));
+        const u32 fill = (lines + 447u) / 448u;
+        return std::min(5u, std::max(1u, fill));
     }
     return 1;
 }
