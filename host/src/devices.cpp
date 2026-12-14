@@ -1185,7 +1185,10 @@ void InstallDevices() {
     Vu1().on_kick = [](u64 low, u64 high) { GsQword(1, low, high); };
     Vu1().on_kick_block = [](const u32* words, u32 count) {
         if (g_path1_filter && g_path1_filter(words, count)) return;     // taken by the port (SetPath1Filter)
-        GsWords(1, words, count);
+        // [ZeroLabs 2026-12-14] With the program's source (VifStream::run_source):
+        // the vertex hook's GpuVertexHookSource for 3D drawn by VU1.
+        const u32 source = Vif1().run_source;
+        GsWords(1, words, count, source ? source : gs::Gs::kNoSource);
     };
     // The GS's privileged registers: what is displayed. A 64-bit store reaches
     // both words; each passes the whole register on.

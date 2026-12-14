@@ -58,6 +58,15 @@ public:
     std::uint32_t top = 0, tops = 0, base = 0, offset = 0, itop = 0, itops = 0, dbf = 0;
     std::uint32_t mask = 0, mode = 0, row[4] = {}, col[4] = {};
 
+    /* [ZeroLabs 2026-12-14] The guest address of the last VIFcode taken
+       through Words, and its value when the microprogram running now was
+       started (its MSCAL's own address): the source of that program's
+       XGKICKs. devices.cpp hands it on with PATH1's words to the GS, for the
+       vertex hook (GpuVertexHookSource). A game that sends a model's data by
+       reference has its MSCAL there: its draws are known by that address.
+       0: none yet. */
+    std::uint32_t command_source = 0, run_source = 0;
+
 private:
     enum class Data { None, Direct, Mpg, Unpack, Mask, Row, Col };
     std::uint32_t pending_ = 0;     /* data words still owed to the last command */

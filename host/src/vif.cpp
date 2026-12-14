@@ -260,6 +260,8 @@ void VifStream::UnpackRun(const std::uint32_t* words, std::uint32_t count) {
 }
 
 void VifStream::Start(std::uint32_t pc) {
+    // [ZeroLabs 2026-12-14] Its XGKICKs' source: the MSCAL's own address.
+    run_source = command_source;
     if (double_buffered) {
         top = tops;
         dbf ^= 1;
@@ -297,6 +299,7 @@ void VifStream::Words(const std::uint32_t* words, std::uint32_t count, std::uint
             continue;
         }
         g_dma_source = from + 4 * i;
+        if (!pending_) command_source = from + 4 * i;   // [ZeroLabs 2026-12-14] a command's address (run_source)
         Word(words[i++]);
     }
 }

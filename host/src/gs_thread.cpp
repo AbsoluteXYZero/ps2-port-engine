@@ -573,7 +573,9 @@ void GsWords(int path, const u32* words, u32 count, u32 from) {
         g_feed->Publish(2 + run);
         words += run;
         count -= run;
-        if (from != gs::Gs::kNoSource) from += 4 * run;
+        // [ZeroLabs 2026-12-14] PATH1's source is its program's, one for all
+        // its words (VU memory is not guest memory): kept, not advanced.
+        if (from != gs::Gs::kNoSource && path != 1) from += 4 * run;
     }
 }
 
