@@ -306,7 +306,7 @@ void Gs::Draw() {
     else setup_stale_ = true;
     if (on_draw) {
         Finish();                               // the second renderer reads local memory as of now
-        on_draw(DrawCall{Prim(), &Ctx(), texa_, queue_, queued_, fogcol_, (pabe_ & 1) != 0});
+        on_draw(DrawCall{Prim(), &Ctx(), texa_, queue_, queued_, fogcol_, (pabe_ & 1) != 0, rgba_source_});
     }
     // PS2HOST_FBP_LOG=FROM: from frame FROM, a line a frame with the draws into
     // each buffer (FRAME's fbp) - which buffers a game draws into, frame by frame.

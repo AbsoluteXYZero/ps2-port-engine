@@ -761,6 +761,20 @@ bool LateStoreImage(u64 bitbltbuf, u64 trxpos, u64 trxreg, u32 destination);
    change the colour: a changed R, G, B is every vertex's (each keeps its
    own alpha). On the GS thread. Called as the game's overrides register. */
 void SetGpuVertexHook(void (*hook)(u64 prim, u64 frame, u64 tex0, u32* rgba, float* xy, std::size_t count));
+/* [ZeroLabs 2026-12-13] Inside the vertex hook: the guest address of the
+   primitive's packet (where its last RGBAQ was read from, for a DMA'd
+   packet; 0 or ~0u when not known) - which of the game's code built it, for
+   a hook that changes one part of the picture by its source, not its look. */
+u32 GpuVertexHookSource();
+/* [ZeroLabs 2026-12-13] Tags for packets by where they lie in guest memory:
+   GsSourceTag (the EE thread, when the game has written packets to
+   [begin, end)) gives that memory a tag (0: none), in order with the GS's
+   work; inside the vertex hook, GpuVertexHookTag is the tag of the memory the
+   primitive's packet came from - which code drew it, as the game marked it.
+   ApplySourceTag: the GS side's (the engine calls it). */
+void GsSourceTag(u32 begin, u32 end, u32 tag);
+u32 GpuVertexHookTag();
+void ApplySourceTag(u32 begin, u32 end, u32 tag);
 void AdvanceClock(u64 ns);
 /* Run the INTC handlers for `cause`, if it is enabled (threads.cpp). */
 void RaiseIntc(u32 cause);

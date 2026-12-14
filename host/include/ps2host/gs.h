@@ -157,6 +157,9 @@ public:
         u32 count;
         u64 fogcol;
         bool pabe;
+        // [ZeroLabs 2026-12-13] The guest address its last RGBAQ came from (a
+        // DMA'd packet's; 0 or kNoSource when not known): which code built it.
+        u32 source = 0;
     };
     std::function<void(const DrawCall&)> on_draw;
     /* --gpu: the GS model draws nothing itself (rasterize false) and a second

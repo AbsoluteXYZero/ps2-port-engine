@@ -89,6 +89,42 @@ void SetGpuVertexHook(void (*hook)(u64 prim, u64 frame, u64 tex0, u32* rgba, flo
     g_vertex_hook = hook;
 }
 
+// [ZeroLabs 2026-12-13] The primitive the vertex hook is called for: its
+// packet's guest address (GpuVertexHookSource) and that memory's tag
+// (GsSourceTag, GpuVertexHookTag). The GS thread's alone.
+namespace {
+u32 g_hook_source = 0;
+u32 g_hook_tag = 0;
+// The tags: [begin, end) -> tag, the ranges apart; a range tagged 0 has none.
+std::map<u32, std::pair<u32, u32>> g_source_tags;
+}
+u32 GpuVertexHookSource() { return g_hook_source; }
+u32 GpuVertexHookTag() { return g_hook_tag; }
+
+void ApplySourceTag(u32 begin, u32 end, u32 tag) {
+    if (end <= begin) return;
+    // The ranges it overlaps cut back to what lies outside it.
+    auto it = g_source_tags.lower_bound(begin);
+    if (it != g_source_tags.begin()) {
+        auto before = std::prev(it);
+        if (before->second.first > begin) it = before;
+    }
+    while (it != g_source_tags.end() && it->first < end) {
+        const u32 old_begin = it->first, old_end = it->second.first, old_tag = it->second.second;
+        it = g_source_tags.erase(it);
+        if (old_begin < begin) g_source_tags[old_begin] = {begin, old_tag};
+        if (old_end > end) g_source_tags[end] = {old_end, old_tag};
+    }
+    if (tag) g_source_tags[begin] = {end, tag};
+}
+
+u32 SourceTagOf(u32 address) {
+    auto it = g_source_tags.upper_bound(address);
+    if (it == g_source_tags.begin()) return 0;
+    --it;
+    return address < it->second.first ? it->second.second : 0;
+}
+
 #if PS2HOST_VULKAN
 
 ps2gpu::Gpu* WindowGpu();       // window.cpp: the window's device, when there is one
@@ -1859,6 +1895,8 @@ void OnDraw(const gs::Gs::DrawCall& call) {
         }
         const u32 rgba = u32(v[0].r) | u32(v[0].g) << 8 | u32(v[0].b) << 16 | u32(v[0].a) << 24;
         u32 changed = rgba;
+        g_hook_source = call.source;
+        g_hook_tag = g_source_tags.empty() ? 0 : SourceTagOf(call.source);
         g_vertex_hook(call.prim, c.frame, c.tex0, &changed, xy, n);
         const bool recoloured = (changed & 0xFFFFFFu) != (rgba & 0xFFFFFFu);
         for (std::size_t i = 0; i < n; ++i) {

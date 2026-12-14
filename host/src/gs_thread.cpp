@@ -55,7 +55,8 @@ constexpr u32 kRing = 1u << 22;                 // words (16 MB)
 constexpr u32 kWakeWords = 4096;
 constexpr int kLookMs = 1;
 constexpr u32 kMaxRun = kRing / 8;              // the longest run of words one entry carries
-enum : u32 { kQword = 1, kWord = 2, kWords = 3, kPrivileged = 4, kWrap = 5, kFrame = 6, kReadBack = 7, kFence = 8 };
+// [ZeroLabs 2026-12-13] kSourceTag: GsSourceTag's, in order with the words.
+enum : u32 { kQword = 1, kWord = 2, kWords = 3, kPrivileged = 4, kWrap = 5, kFrame = 6, kReadBack = 7, kFence = 8, kSourceTag = 9 };
 
 // --gs-step (run.h: SetGsStep): the GS thread's FINISH given to the EE at a
 // fixed place in the EE's run, not when the PC's timing lets it. Each EE
@@ -374,6 +375,10 @@ struct Feed {
                             g_step_done.store((u64(e[1]) | u64(e[2]) << 32) + 1, std::memory_order_release);
                             size = 3;
                             break;
+                        case kSourceTag:
+                            ApplySourceTag(e[1], e[2], e[3]);
+                            size = 4;
+                            break;
                         case kWrap:
                             size = kRing - at;
                             break;
@@ -664,6 +669,26 @@ bool GsFrame(u64 frame) {
     e[2] = u32(frame >> 32);
     g_feed->Publish(3, true);
     return true;
+}
+
+/* [ZeroLabs 2026-12-13] A tag for the packets in guest memory [begin, end),
+   for the GS's vertex hook (GpuVertexHookTag): in order with the words, so
+   the GS sees the tag the memory had when its words were sent. Not GS work:
+   no StepSent, the scripted runs' timing as before. */
+void GsSourceTag(u32 begin, u32 end, u32 tag) {
+    // As GsPrivileged: through VIF1's worker when it runs apart (in turn with
+    // its work, no wait); the feed has one writer at a time.
+    if (Vif1Async() && !OnVif1Worker()) {
+        Vif1Run([begin, end, tag] { GsSourceTag(begin, end, tag); });
+        return;
+    }
+    if (!g_feed) return ApplySourceTag(begin, end, tag);
+    u32* e = g_feed->Reserve(4);
+    e[0] = Header(kSourceTag, 0, 0);
+    e[1] = begin;
+    e[2] = end;
+    e[3] = tag;
+    g_feed->Publish(4);
 }
 
 void GsPrivileged(u32 address, u64 value) {
