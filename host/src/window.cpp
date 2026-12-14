@@ -663,8 +663,9 @@ void SetPictureSaturation(float saturation) {
 }
 
 // [ZeroLabs 2026-12-14]
-void SetPictureFlash(float amount) {
-    if (g_display) g_display->SetPictureFlash(amount);
+void SetPictureFlash(float amount, float red, float green, float blue) {
+    const float colour[3] = {red, green, blue};
+    if (g_display) g_display->SetPictureFlash(amount, colour);
 }
 
 void SetPictureOverlay(std::vector<u32> bgra, u32 width, u32 height, float margin) {

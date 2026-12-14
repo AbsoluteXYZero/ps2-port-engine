@@ -94,7 +94,12 @@ public:
     // [ZeroLabs 2026-12-14] SetPictureSaturation's.
     void SetPictureSaturation(float saturation) override { picture_saturation_.store(saturation); }
     // [ZeroLabs 2026-12-14] SetPictureFlash's.
-    void SetPictureFlash(float amount) override { picture_flash_.store(amount); }
+    void SetPictureFlash(float amount, const float colour[3]) override {
+        picture_flash_red_.store(colour[0]);
+        picture_flash_green_.store(colour[1]);
+        picture_flash_blue_.store(colour[2]);
+        picture_flash_.store(amount);
+    }
     void SetOverlay(std::vector<std::uint32_t> pixels, std::uint32_t width, std::uint32_t height) override {
         std::lock_guard<std::mutex> hold(overlay_lock_);
         overlay_ = std::move(pixels);
@@ -403,6 +408,7 @@ private:
     std::atomic<int> crt_filter_{int(CrtFilter::kOff)};
     std::atomic<float> picture_saturation_{1.0f};   // [ZeroLabs 2026-12-14] 1: the picture's own colour
     std::atomic<float> picture_flash_{0.0f};        // [ZeroLabs 2026-12-14] 0: no flash
+    std::atomic<float> picture_flash_red_{1.0f}, picture_flash_green_{1.0f}, picture_flash_blue_{1.0f};
     VkImage crt_in_ = VK_NULL_HANDLE, crt_out_ = VK_NULL_HANDLE;
     VkDeviceMemory crt_in_memory_ = VK_NULL_HANDLE, crt_out_memory_ = VK_NULL_HANDLE;
     VkImageView crt_in_view_ = VK_NULL_HANDLE, crt_out_view_ = VK_NULL_HANDLE;
@@ -421,7 +427,7 @@ private:
     /* `source` (TRANSFER_SRC, width x height) through crt.comp into crt_out_
        (the shown size, left TRANSFER_SRC), in cmd_. */
     void RecordCrt(VkImage source, std::uint32_t width, std::uint32_t height, bool grille, bool beams = true,
-                   float saturation = 1.0f, float flash = 0.0f);
+                   float saturation = 1.0f, float flash = 0.0f, const float* flash_colour = nullptr);
     // Field mode (PresentImageRowsAt): the two fields woven into deint_.in,
     // drawn by deint.comp into deint_.out - each line of the field not shown
     // limited by the shown field's lines beside it - then copied into the
@@ -1311,7 +1317,7 @@ bool VulkanDisplay::EnsureCrt(std::uint32_t width, std::uint32_t height, std::ui
         dai.descriptorSetCount = 1;
         dai.pSetLayouts = &crt_set_layout_;
         if (!Check(vkAllocateDescriptorSets(device_, &dai, &crt_set_), "CRT descriptor set")) return false;
-        const VkPushConstantRange params{VK_SHADER_STAGE_COMPUTE_BIT, 0, 36};   // [ZeroLabs 2026-12-14] + the flash
+        const VkPushConstantRange params{VK_SHADER_STAGE_COMPUTE_BIT, 0, 48};   // [ZeroLabs 2026-12-14] + the flash and its colour
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pli.setLayoutCount = 1;
         pli.pSetLayouts = &crt_set_layout_;
@@ -1396,7 +1402,9 @@ bool VulkanDisplay::EnsureCrt(std::uint32_t width, std::uint32_t height, std::ui
 }
 
 void VulkanDisplay::RecordCrt(VkImage source, std::uint32_t width, std::uint32_t height, bool grille, bool beams,
-                              float saturation, float flash) {
+                              float saturation, float flash, const float* flash_colour) {
+    const float white[3] = {1.0f, 1.0f, 1.0f};
+    if (flash_colour == nullptr) flash_colour = white;
     // The picture as RGBA (a blit converts the display's BGRA), to be sampled;
     // the last present's reads of both images done before they are written.
     Barrier(cmd_, crt_in_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
@@ -1420,9 +1428,11 @@ void VulkanDisplay::RecordCrt(VkImage source, std::uint32_t width, std::uint32_t
         float texel[2];
         std::int32_t size[2];
         float lines, mask, saturation, beams, flash;   // [ZeroLabs 2026-12-14] named; + the flash
+        float flash_red, flash_green, flash_blue;
     } params{{1.0f / float(width), 1.0f / float(height)},
              {std::int32_t(crt_out_width_), std::int32_t(crt_out_height_)},
-             448.0f, grille ? 0.25f : 0.0f, saturation, beams ? 1.0f : 0.0f, flash};
+             448.0f, grille ? 0.25f : 0.0f, saturation, beams ? 1.0f : 0.0f, flash,
+             flash_colour[0], flash_colour[1], flash_colour[2]};
     vkCmdPushConstants(cmd_, crt_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, &params);
     vkCmdDispatch(cmd_, (crt_out_width_ + 7) / 8, (crt_out_height_ + 7) / 8, 1);
     Barrier(cmd_, crt_out_, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
@@ -1855,7 +1865,9 @@ bool VulkanDisplay::FinishPresent(std::uint32_t index, VkImage source, std::uint
     const bool flashing = flash > 0.001f;
     if ((crt != CrtFilter::kOff || gray || flashing) && dw > 0 && dh > 0 &&
         EnsureCrt(width, height, std::uint32_t(dw), std::uint32_t(dh))) {
-        RecordCrt(source, width, height, crt == CrtFilter::kGrille, crt != CrtFilter::kOff, saturation, flash);
+        const float flash_colour[3] = {picture_flash_red_.load(), picture_flash_green_.load(), picture_flash_blue_.load()};
+        RecordCrt(source, width, height, crt == CrtFilter::kGrille, crt != CrtFilter::kOff, saturation, flash,
+                  flash_colour);
         source = crt_out_;
         width = std::uint32_t(dw);
         height = std::uint32_t(dh);
