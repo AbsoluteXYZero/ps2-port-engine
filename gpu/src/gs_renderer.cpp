@@ -105,6 +105,7 @@ struct FragmentParams {
     std::uint32_t scale;        // the texture's pixels to a GS texel (a target drawn larger: the internal resolution)
     std::uint32_t blend_ops;    // bits 0-7: blending in the shader, ALPHA's A, B, C, D, two bits each;
                                 // 8-15: a sprite on a target drawn larger, the target's scale (0: none)
+    std::uint32_t gray;         // [ZeroLabs 2026-12-14] the colour made gray by this much, 0-255
 };
 constexpr std::uint32_t kFragmentOffset = 16;
 constexpr int kReplacementSampler = 8;  // samplers_: texture pack replacements' (trilinear, anisotropic)
@@ -387,7 +388,7 @@ bool SameBatch(const GsDrawState& x, const GsDrawState& y) {
            x.fix == y.fix && x.pabe == y.pabe)) && x.depth == y.depth &&
            (!x.depth || (x.zbp == y.zbp && x.ztst == y.ztst && x.depth_write == y.depth_write)) &&
            x.fog == y.fog && (!x.fog || x.fogcol == y.fogcol) && x.date == y.date && (!x.date || x.datm == y.datm) &&
-           x.sprite == y.sprite && x.sprite_prim == y.sprite_prim;
+           x.sprite == y.sprite && x.sprite_prim == y.sprite_prim && x.gray == y.gray;
 }
 
 class VulkanGsRenderer final : public GsRenderer {
@@ -3109,6 +3110,7 @@ void VulkanGsRenderer::Flush() {
                        std::uint32_t(state_.d) << 6;
     if (state_.textured && t->scale > 1) params.blend_ops |= (t->scale & 0xFFu) << 8;
     if (Is16Bit(state_.psm)) params.blend_ops |= 1u << 16;    // gs.frag: colour cut to five bits a channel
+    params.gray = state_.gray;                                  // [ZeroLabs 2026-12-14]
     const std::uint32_t count = std::uint32_t(pending_.size());
     static int complaints = 0;
     if (!set && complaints < 5) {

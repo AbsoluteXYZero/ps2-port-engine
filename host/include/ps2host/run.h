@@ -448,6 +448,10 @@ void SetWindowOverlay(const std::vector<std::string>& lines);
    empty. PictureSizeOnScreen: the picture's size in the window's pixels as
    last shown (false before one was) - what to draw such an element at. */
 void SetPictureOverlay(std::vector<u32> bgra, u32 width, u32 height, float margin);
+/* [ZeroLabs 2026-12-14] The shown picture's colour: 1 as it is, 0 gray (a
+   game's effect, over every picture until set again; the window's alone,
+   not the game's own pictures or a capture's). */
+void SetPictureSaturation(float saturation);
 bool PictureSizeOnScreen(u32* width, u32* height);
 /* The PC settings panel (pc_menu.cpp): F9, or L3 + R3 on a controller, over
    any game - resolution, aspect, fullscreen, v-sync, frame pacing, the
@@ -773,6 +777,10 @@ u32 GpuVertexHookSource();
    primitive's packet came from - which code drew it, as the game marked it.
    ApplySourceTag: the GS side's (the engine calls it). */
 void GsSourceTag(u32 begin, u32 end, u32 tag);
+/* [ZeroLabs 2026-12-14] Inside the vertex hook: the primitive's colour made
+   gray by `amount` (0 as it is, 255 gray) - a game's effect on part of the
+   picture (Dirge of Cerberus: bullet time's world). */
+void SetGpuVertexHookGray(u8 amount);
 u32 GpuVertexHookTag();
 void ApplySourceTag(u32 begin, u32 end, u32 tag);
 void AdvanceClock(u64 ns);

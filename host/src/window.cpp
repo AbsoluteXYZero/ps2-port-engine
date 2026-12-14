@@ -657,6 +657,11 @@ void SetWindowOverlay(const std::vector<std::string>& lines) {
     RefreshOverlay();
 }
 
+// [ZeroLabs 2026-12-14]
+void SetPictureSaturation(float saturation) {
+    if (g_display) g_display->SetPictureSaturation(saturation);
+}
+
 void SetPictureOverlay(std::vector<u32> bgra, u32 width, u32 height, float margin) {
 #ifdef PS2HOST_VULKAN
     if (g_display) g_display->SetPictureOverlay(std::move(bgra), width, height, margin);

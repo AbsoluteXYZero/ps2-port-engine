@@ -52,6 +52,7 @@ layout(push_constant) uniform Params {
     uint scale;         // a target drawn larger (the internal resolution): its pixels to a GS texel
     uint blend_ops;     // bits 0-7, SHADER_BLEND: ALPHA's A, B, C, D, two bits each; 8-15: Snap's scale;
                         // 16: a 16-bit target (five bits a channel stored)
+    uint gray;          // [ZeroLabs 2026-12-14] the colour made gray by this much, 0-255 (a game's effect)
 } p;
 
 // What a draw may use, from its parameters (gs_renderer.cpp's Features): a
@@ -393,6 +394,12 @@ void main() {
         if (p.pabe == 2u && c.a >= 128.0) discard;
     }
 
+    // [ZeroLabs 2026-12-14] A game's effect: the draw's colour made gray by
+    // p.gray / 255 (before blending: what it blends with is the target's).
+    if (p.gray != 0u) {
+        const float luma = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+        c.rgb = mix(c.rgb, vec3(luma), float(p.gray) / 255.0);
+    }
 #ifdef SHADER_BLEND
     // Cv = ((A - B) * C >> 7) + D, clamped (COLCLAMP), as the software GS.
     vec4 dst = round(texelFetch(destination, ivec2(gl_FragCoord.xy), 0) * 255.0);

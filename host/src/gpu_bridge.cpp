@@ -99,6 +99,12 @@ u32 g_hook_tag = 0;
 std::map<u32, std::pair<u32, u32>> g_source_tags;
 }
 u32 GpuVertexHookSource() { return g_hook_source; }
+// [ZeroLabs 2026-12-14] The gray the hook asks for the primitive it is
+// called for (SetGpuVertexHookGray; 0 each call before the hook).
+namespace {
+u8 g_hook_gray = 0;
+}
+void SetGpuVertexHookGray(u8 amount) { g_hook_gray = amount; }
 u32 GpuVertexHookTag() { return g_hook_tag; }
 
 void ApplySourceTag(u32 begin, u32 end, u32 tag) {
@@ -1896,6 +1902,7 @@ void OnDraw(const gs::Gs::DrawCall& call) {
         const u32 rgba = u32(v[0].r) | u32(v[0].g) << 8 | u32(v[0].b) << 16 | u32(v[0].a) << 24;
         u32 changed = rgba;
         g_hook_source = call.source;
+        g_hook_gray = 0;
         g_hook_tag = g_source_tags.empty() ? 0 : SourceTagOf(call.source);
         g_vertex_hook(call.prim, c.frame, c.tex0, &changed, xy, n);
         const bool recoloured = (changed & 0xFFFFFFu) != (rgba & 0xFFFFFFu);
@@ -1975,6 +1982,9 @@ void OnDraw(const gs::Gs::DrawCall& call) {
         (!fast.source || !fast.source->stale)) {
         ps2gpu::GsDrawState& st = fast.state;      // (the renderer copies what it keeps)
         st.gouraud = gouraud;
+        // [ZeroLabs 2026-12-14] The hook's gray: another batch when it changed.
+        const bool same_gray = st.gray == g_hook_gray;
+        st.gray = g_hook_gray;
         for (std::size_t i = 0; i < n; ++i) v[i].z = std::min(v[i].z, fast.zmax);
         if (fast.y_offset) {
             for (std::size_t i = 0; i < n; ++i) v[i].y += float(fast.y_offset);
@@ -1985,7 +1995,7 @@ void OnDraw(const gs::Gs::DrawCall& call) {
             for (std::size_t i = 0; i < n; ++i) v[i].t += float(fast.t_offset) * v[i].q / float(fast.th);
         // The renderer's last draw this state's (but for gouraud) when
         // nothing has drawn since the one before this.
-        if (fast.last_draw == g_draws) {
+        if (fast.last_draw == g_draws && same_gray) {
             ++g_draws;
             s.renderer->DrawTrianglesAgain(st, v, n);
         } else {
@@ -2029,6 +2039,7 @@ void OnDraw(const gs::Gs::DrawCall& call) {
     state.textured = (call.prim >> 4) & 1;
     state.sprite = type == 6 && s.renderer->Scale() > 1;     // (at 1x it would only split batches)
     state.sprite_prim = type == 6;
+    state.gray = g_hook_gray;                       // [ZeroLabs 2026-12-14] SetGpuVertexHookGray's
     // PS2HOST_GPU_DUMP_DRAWS=1 with PS2HOST_GPU_DUMP_FRAME: a line a draw in
     // that frame - its target, vertices (bounds, first colour, a hash of them
     // all), scissor and, textured, its texels' bounds: to see whether draws

@@ -106,6 +106,11 @@ public:
        none, the tube's scanlines, or scanlines and an aperture grille. */
     enum class CrtFilter { kOff, kScanlines, kGrille };
     virtual void SetCrtFilter(CrtFilter mode) { (void)mode; }
+    /* [ZeroLabs 2026-12-14] The shown picture's colour: 1 as it is, 0 gray,
+       between them partly gray (a game's effect: Dirge of Cerberus's bullet
+       time). Through the CRT pass (crt.comp), which then runs even with the
+       CRT filter off. */
+    virtual void SetPictureSaturation(float saturation) { (void)saturation; }
     /* The window's shape in the screen's pixels, width over height (0 when
        not known). */
     virtual float WindowAspect() const { return 0.0f; }

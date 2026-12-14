@@ -79,6 +79,12 @@ struct GsDrawState {
        destination's alpha in the shader (ShaderBlend). */
     bool sprite_prim = false;
 
+    /* [ZeroLabs 2026-12-14] The draw's colour made gray by this much (0: as
+       it is, 255: gray) - a game's effect through the vertex hook
+       (SetGpuVertexHookGray): Dirge of Cerberus's bullet time grays the
+       world, not its 2D. */
+    std::uint8_t gray = 0;
+
     /* Texturing (PRIM.TME): a texture uploaded under this key. */
     bool textured = false;
     std::uint64_t texture = 0;

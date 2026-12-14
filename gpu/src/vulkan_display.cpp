@@ -91,6 +91,8 @@ public:
     void SetAspect(float aspect) override { aspect_.store(aspect); }
     void SetAntiAliasing(AntiAliasing mode) override { anti_aliasing_.store(int(mode)); }
     void SetCrtFilter(CrtFilter mode) override { crt_filter_.store(int(mode)); }
+    // [ZeroLabs 2026-12-14] SetPictureSaturation's.
+    void SetPictureSaturation(float saturation) override { picture_saturation_.store(saturation); }
     void SetOverlay(std::vector<std::uint32_t> pixels, std::uint32_t width, std::uint32_t height) override {
         std::lock_guard<std::mutex> hold(overlay_lock_);
         overlay_ = std::move(pixels);
@@ -397,6 +399,7 @@ private:
     // then copied to the window 1:1. Images, set and pipeline of its own, so
     // it goes with any anti-aliasing.
     std::atomic<int> crt_filter_{int(CrtFilter::kOff)};
+    std::atomic<float> picture_saturation_{1.0f};   // [ZeroLabs 2026-12-14] 1: the picture's own colour
     VkImage crt_in_ = VK_NULL_HANDLE, crt_out_ = VK_NULL_HANDLE;
     VkDeviceMemory crt_in_memory_ = VK_NULL_HANDLE, crt_out_memory_ = VK_NULL_HANDLE;
     VkImageView crt_in_view_ = VK_NULL_HANDLE, crt_out_view_ = VK_NULL_HANDLE;
@@ -414,7 +417,8 @@ private:
     void DestroyCrtImages();
     /* `source` (TRANSFER_SRC, width x height) through crt.comp into crt_out_
        (the shown size, left TRANSFER_SRC), in cmd_. */
-    void RecordCrt(VkImage source, std::uint32_t width, std::uint32_t height, bool grille);
+    void RecordCrt(VkImage source, std::uint32_t width, std::uint32_t height, bool grille, bool beams = true,
+                   float saturation = 1.0f);
     // Field mode (PresentImageRowsAt): the two fields woven into deint_.in,
     // drawn by deint.comp into deint_.out - each line of the field not shown
     // limited by the shown field's lines beside it - then copied into the
@@ -1388,7 +1392,8 @@ bool VulkanDisplay::EnsureCrt(std::uint32_t width, std::uint32_t height, std::ui
     return true;
 }
 
-void VulkanDisplay::RecordCrt(VkImage source, std::uint32_t width, std::uint32_t height, bool grille) {
+void VulkanDisplay::RecordCrt(VkImage source, std::uint32_t width, std::uint32_t height, bool grille, bool beams,
+                              float saturation) {
     // The picture as RGBA (a blit converts the display's BGRA), to be sampled;
     // the last present's reads of both images done before they are written.
     Barrier(cmd_, crt_in_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
@@ -1414,7 +1419,7 @@ void VulkanDisplay::RecordCrt(VkImage source, std::uint32_t width, std::uint32_t
         float lines, mask, unused0, unused1;
     } params{{1.0f / float(width), 1.0f / float(height)},
              {std::int32_t(crt_out_width_), std::int32_t(crt_out_height_)},
-             448.0f, grille ? 0.25f : 0.0f, 0.0f, 0.0f};
+             448.0f, grille ? 0.25f : 0.0f, saturation, beams ? 1.0f : 0.0f};
     vkCmdPushConstants(cmd_, crt_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, &params);
     vkCmdDispatch(cmd_, (crt_out_width_ + 7) / 8, (crt_out_height_ + 7) / 8, 1);
     Barrier(cmd_, crt_out_, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
@@ -1837,10 +1842,14 @@ bool VulkanDisplay::FinishPresent(std::uint32_t index, VkImage source, std::uint
     }
     // The CRT filter: after the anti-aliasing, at the shown size (its lines
     // drawn in the window's own pixels), copied to the window 1:1.
+    // [ZeroLabs 2026-12-14] It runs for a picture made partly gray too
+    // (SetPictureSaturation), the CRT's beams then left out.
     const CrtFilter crt = CrtFilter(crt_filter_.load());
-    if (crt != CrtFilter::kOff && dw > 0 && dh > 0 &&
+    const float saturation = std::clamp(picture_saturation_.load(), 0.0f, 1.0f);
+    const bool gray = saturation < 0.999f;
+    if ((crt != CrtFilter::kOff || gray) && dw > 0 && dh > 0 &&
         EnsureCrt(width, height, std::uint32_t(dw), std::uint32_t(dh))) {
-        RecordCrt(source, width, height, crt == CrtFilter::kGrille);
+        RecordCrt(source, width, height, crt == CrtFilter::kGrille, crt != CrtFilter::kOff, saturation);
         source = crt_out_;
         width = std::uint32_t(dw);
         height = std::uint32_t(dh);
