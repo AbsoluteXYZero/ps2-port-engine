@@ -452,6 +452,9 @@ void SetPictureOverlay(std::vector<u32> bgra, u32 width, u32 height, float margi
    game's effect, over every picture until set again; the window's alone,
    not the game's own pictures or a capture's). */
 void SetPictureSaturation(float saturation);
+/* [ZeroLabs 2026-12-14] The shown picture made white by `amount` (0 as it
+   is, 1 white): a game's flash, likewise the window's alone. */
+void SetPictureFlash(float amount);
 bool PictureSizeOnScreen(u32* width, u32* height);
 /* The PC settings panel (pc_menu.cpp): F9, or L3 + R3 on a controller, over
    any game - resolution, aspect, fullscreen, v-sync, frame pacing, the

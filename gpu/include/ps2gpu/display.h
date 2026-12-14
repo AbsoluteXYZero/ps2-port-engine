@@ -111,6 +111,10 @@ public:
        time). Through the CRT pass (crt.comp), which then runs even with the
        CRT filter off. */
     virtual void SetPictureSaturation(float saturation) { (void)saturation; }
+    /* [ZeroLabs 2026-12-14] The shown picture made white by this much (0 as
+       it is, 1 white): a game's flash. Through the CRT pass, as the
+       saturation. */
+    virtual void SetPictureFlash(float amount) { (void)amount; }
     /* The window's shape in the screen's pixels, width over height (0 when
        not known). */
     virtual float WindowAspect() const { return 0.0f; }

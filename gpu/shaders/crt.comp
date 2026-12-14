@@ -18,6 +18,7 @@ layout(push_constant) uniform Params {
     float mask;         // the aperture grille's strength, 0 for none
     float saturation;   // [ZeroLabs 2026-12-14] the colour kept: 1 all, 0 gray
     float beams;        // [ZeroLabs 2026-12-14] 1 the CRT's beams, 0 the picture as it is (scaled)
+    float flash;        // [ZeroLabs 2026-12-14] then made white by this much: 0 none, 1 white
 } p;
 
 // A beam's light at `distance` (in lines) from its middle, per channel: its
@@ -38,7 +39,8 @@ void main() {
     if (p.beams < 0.5) {
         const vec3 plain = textureLod(picture, uv, 0.0).rgb;
         const float gray = dot(plain, vec3(0.299, 0.587, 0.114));
-        imageStore(shown, at, vec4(mix(vec3(gray), plain, p.saturation), 1.0));
+        const vec3 kept = mix(vec3(gray), plain, p.saturation);
+        imageStore(shown, at, vec4(mix(kept, vec3(1.0), p.flash), 1.0));
         return;
     }
 
@@ -73,5 +75,6 @@ void main() {
     // [ZeroLabs 2026-12-14] The saturation (1: as it is).
     const float gray = dot(colour, vec3(0.299, 0.587, 0.114));
     colour = mix(vec3(gray), colour, p.saturation);
+    colour = mix(colour, vec3(1.0), p.flash);            // [ZeroLabs 2026-12-14] the flash
     imageStore(shown, at, vec4(colour, 1.0));
 }
