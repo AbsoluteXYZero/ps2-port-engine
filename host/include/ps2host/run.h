@@ -762,8 +762,8 @@ bool LateStoreImage(u64 bitbltbuf, u64 trxpos, u64 trxreg, u32 destination);
    own alpha). On the GS thread. Called as the game's overrides register. */
 void SetGpuVertexHook(void (*hook)(u64 prim, u64 frame, u64 tex0, u32* rgba, float* xy, std::size_t count));
 /* [ZeroLabs 2026-12-13] Inside the vertex hook: the guest address of the
-   primitive's packet (where its last RGBAQ was read from, for a DMA'd
-   packet; 0 or ~0u when not known) - which of the game's code built it, for
+   primitive's packet (where its last vertex was read from, for a DMA'd
+   packet; 0 when not known) - which of the game's code built it, for
    a hook that changes one part of the picture by its source, not its look. */
 u32 GpuVertexHookSource();
 /* [ZeroLabs 2026-12-13] Tags for packets by where they lie in guest memory:

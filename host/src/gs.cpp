@@ -266,7 +266,11 @@ void Gs::WriteRegister(u32 address, u64 value) {
         case 0x03: uv_ = value; break;
         case 0x04: case 0x05: case 0x0C: case 0x0D: {
             // A vertex: position from the register, the rest latched.
-            if (trace) xyz_source_ = dma_source_ ? dma_source_ : g_dma_source;
+            // [ZeroLabs 2026-12-13] Kept always (not only for the trace): the
+            // vertex hook's source (GpuVertexHookSource). The GS thread's own
+            // dma_source_ - g_dma_source is the EE's, already further on when
+            // the GS runs apart (the HUD's tags then read the wrong memory).
+            xyz_source_ = dma_source_ ? dma_source_ : (trace ? g_dma_source : 0);
             const Context& c = Ctx();
             Vertex v;
             const bool f = address == 0x04 || address == 0x0C;
